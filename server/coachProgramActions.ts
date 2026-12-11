@@ -106,8 +106,6 @@ export interface ApplyAddDeloadInput {
   userId: string
   change: ProgramChange
   mesocycleState: MesocycleState | null
-  /** Момент последнего применённого агентом add_deload (для гейта «не чаще цикла»). */
-  latestAppliedAddDeloadAt: Date | string | null
   now: Date
 }
 
@@ -492,14 +490,14 @@ function daysBetweenDateOnly(from: string, to: string): number {
  * Issue #444: назначение разгрузочной недели агентом. Гейт детерминированный:
  *  - неделя уже разгрузочная (календарь или MRV/боль сработали раньше агента);
  *  - первая неделя цикла — разгрузка слишком рано;
- *  - агент уже назначал разгрузку в этом цикле (cycleStartedOn).
+ *  - агент уже назначал разгрузку в этом цикле (cycleStartedOn), включая отменённые.
  * Не прошёл гейт — unmatched: плана не касались, строки в БД нет.
  */
 export async function applyAddDeloadChange(
   client: DbClient,
   input: ApplyAddDeloadInput,
 ): Promise<ProgramChangeAppliedAction> {
-  const { userId, change, mesocycleState, latestAppliedAddDeloadAt, now } = input
+  const { userId, change, mesocycleState, now } = input
 
   if (mesocycleState?.isDeload) {
     return unmatchedAction(userId, '', NaN, change, now, 'неделя уже разгрузочная')
@@ -507,16 +505,27 @@ export async function applyAddDeloadChange(
   if (mesocycleState && mesocycleState.weekInCycle <= 1) {
     return unmatchedAction(userId, '', NaN, change, now, 'первая неделя цикла — разгрузка слишком рано')
   }
-  if (latestAppliedAddDeloadAt && mesocycleState?.cycleStartedOn) {
-    const last = new Date(latestAppliedAddDeloadAt).getTime()
-    const cycleStart = new Date(`${mesocycleState.cycleStartedOn}T00:00:00`).getTime()
-    if (Number.isFinite(last) && Number.isFinite(cycleStart) && last >= cycleStart) {
-      return unmatchedAction(userId, '', NaN, change, now, 'разгрузка уже назначена агентом в этом цикле')
-    }
-  }
-
+  const cycleStart = mesocycleState?.cycleStartedOn
+    ? new Date(`${mesocycleState.cycleStartedOn}T00:00:00`)
+    : null
   const weekStart = dateToDateOnly(startOfWeek(now))
   return withTransaction(client, async () => {
+    if (cycleStart && Number.isFinite(cycleStart.getTime())) {
+      // Issue #485: параллельные обзоры одного атлета проверяют журнал
+      // последовательно, после фиксации предыдущего назначения.
+      await client.query("select pg_advisory_xact_lock(hashtext('add_deload'), hashtext($1))", [userId])
+      const priorAssignment = await client.query(
+        `select 1 from public.program_change_actions
+         where user_id = $1 and change_type = 'add_deload'
+           and status in ('applied', 'reverted', 'stale')
+           and applied_at >= $2
+         limit 1`,
+        [userId, cycleStart],
+      )
+      if (priorAssignment.rows.length > 0) {
+        return unmatchedAction(userId, '', NaN, change, now, 'разгрузка уже назначалась агентом в этом цикле')
+      }
+    }
     const result = await client.query(
       `insert into public.program_change_actions
          (user_id, program_exercise_id, change_type, status, before, after, rationale, safety_note, applied_at)

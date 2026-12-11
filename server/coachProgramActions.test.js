@@ -790,7 +790,7 @@ describe('applyMoveWorkoutChange (#445)', () => {
 })
 
 describe('applyAddDeloadChange (#444)', () => {
-  const MESO = { isDeload: false, weekInCycle: 3, cycleStartedOn: '2026-07-06' }
+  const MESO = { isDeload: false, weekInCycle: 3, cycleStartedOn: dateToDateOnly(startOfWeek(NOW)) }
 
   function addDeloadChange() {
     return { type: 'add_deload', description: 'разгрузка', rationale: 'высокая усталость', priority: 'high' }
@@ -800,15 +800,70 @@ describe('applyAddDeloadChange (#444)', () => {
     return Math.max(1, Math.ceil((endOfWeek(now).getTime() - now.getTime()) / 86_400_000))
   }
 
+  function clientWithActions(actions = []) {
+    const insert = insertClient()
+    const result = (rows) => ({ rows, rowCount: rows.length })
+    return {
+      actions,
+      query: vi.fn(async (sql, params = []) => {
+        if (sql.includes('insert into public.program_change_actions')) {
+          const { rows: [row] } = await insert.query(sql, params)
+          const added = { ...row, id: `action-${actions.length + 1}` }
+          actions.push(added)
+          return result([added])
+        }
+        if (sql.includes('from public.program_change_actions where id = $1')) {
+          return result(actions.filter((action) => action.id === params[0]))
+        }
+        if (sql.includes('update public.program_change_actions')) {
+          const action = actions.find(({ id }) => id === params[0])
+          Object.assign(action, { status: params[2], reverted_at: params[1] })
+          return result([action])
+        }
+        if (sql.includes('from public.program_change_actions')) {
+          return result(actions.filter((action) =>
+            action.user_id === params[0]
+            && action.change_type === 'add_deload'
+            && sql.includes(`'${action.status}'`)
+            && new Date(action.applied_at) >= new Date(params[1]),
+          ))
+        }
+        return result([])
+      }),
+    }
+  }
+
+  it('после отмены следующий обзор не назначает разгрузку в том же цикле (#485)', async () => {
+    const client = clientWithActions()
+    const input = {
+      userId: 'oleg',
+      mesocycleState: MESO,
+      now: NOW,
+    }
+    const first = addDeloadChange()
+    await applyAddDeloadChanges(client, { ...input, changes: [first] })
+    expect(first.appliedAction.status).toBe('applied')
+
+    const now = new Date(NOW.getTime() + 60_000)
+    const reverted = await revertProgramChangeAction(client, { actionId: first.appliedAction.id, userId: input.userId, now })
+    expect(reverted.status).toBe('reverted')
+
+    const proposedAgain = addDeloadChange()
+    await applyAddDeloadChanges(client, { ...input, now, changes: [proposedAgain] })
+
+    expect(proposedAgain.appliedAction.status).toBe('unmatched')
+    expect(client.actions.map((action) => action.status)).toEqual(['reverted'])
+    expect(cascadeRegenerateFutureWorkouts).toHaveBeenCalledTimes(2)
+  })
+
   it('проходит гейт: applied, weekStart — понедельник недели now, каскад пересборки', async () => {
-    const client = insertClient()
+    const client = clientWithActions()
     const change = addDeloadChange()
 
     await applyAddDeloadChanges(client, {
       userId: 'oleg',
       changes: [change],
       mesocycleState: MESO,
-      latestAppliedAddDeloadAt: null,
       now: NOW,
     })
 
@@ -828,7 +883,6 @@ describe('applyAddDeloadChange (#444)', () => {
       userId: 'oleg',
       change: addDeloadChange(),
       mesocycleState: { ...MESO, isDeload: true },
-      latestAppliedAddDeloadAt: null,
       now: NOW,
     })
 
@@ -843,7 +897,6 @@ describe('applyAddDeloadChange (#444)', () => {
       userId: 'oleg',
       change: addDeloadChange(),
       mesocycleState: { ...MESO, weekInCycle: 1 },
-      latestAppliedAddDeloadAt: null,
       now: NOW,
     })
 
@@ -851,29 +904,59 @@ describe('applyAddDeloadChange (#444)', () => {
     expect(client.query).not.toHaveBeenCalled()
   })
 
-  it('гейт «уже назначено в этом цикле»: unmatched', async () => {
-    const client = { query: vi.fn() }
+  it.each(['applied', 'reverted', 'stale'])('гейт учитывает назначение со статусом %s в текущем цикле', async (status) => {
+    const client = clientWithActions([{
+      user_id: 'oleg',
+      change_type: 'add_deload',
+      status,
+      applied_at: new Date(`${MESO.cycleStartedOn}T00:00:00`).toISOString(),
+    }])
     const result = await applyAddDeloadChange(client, {
       userId: 'oleg',
       change: addDeloadChange(),
       mesocycleState: MESO,
-      latestAppliedAddDeloadAt: new Date('2026-07-08T00:00:00Z'),
       now: NOW,
     })
 
     expect(result.status).toBe('unmatched')
-    expect(client.query).not.toHaveBeenCalled()
+    expect(client.actions).toHaveLength(1)
+  })
+
+  it('отмена прошлого цикла и назначения другого атлета допускают разгрузку в текущем цикле', async () => {
+    const cycleStart = new Date(`${MESO.cycleStartedOn}T00:00:00`)
+    const client = clientWithActions([
+      {
+        user_id: 'oleg',
+        change_type: 'add_deload',
+        status: 'reverted',
+        applied_at: new Date(cycleStart.getTime() - 1).toISOString(),
+      },
+      {
+        user_id: 'vyacheslav',
+        change_type: 'add_deload',
+        status: 'applied',
+        applied_at: NOW.toISOString(),
+      },
+    ])
+    const result = await applyAddDeloadChange(client, {
+      userId: 'oleg',
+      change: addDeloadChange(),
+      mesocycleState: MESO,
+      now: NOW,
+    })
+
+    expect(result.status).toBe('applied')
+    expect(client.actions).toHaveLength(3)
   })
 
   it('два add_deload в одном обзоре: второй unmatched, каскад ровно один раз', async () => {
-    const client = insertClient()
+    const client = clientWithActions()
     const changes = [addDeloadChange(), addDeloadChange()]
 
     await applyAddDeloadChanges(client, {
       userId: 'oleg',
       changes,
       mesocycleState: MESO,
-      latestAppliedAddDeloadAt: null,
       now: NOW,
     })
 

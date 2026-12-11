@@ -334,7 +334,7 @@ describe('Issue #420: применение и отмена изменения п
     vi.mocked(loadUserProfile).mockResolvedValue({ userId: 'oleg', age: 30 })
     vi.mocked(loadUserWorkoutDays).mockResolvedValue([])
     vi.mocked(loadCoachMemoryForUser).mockResolvedValue({
-      coachMemory: null, coachState: null, e1rmHistories: [], latestAppliedAddDeloadAt: null,
+      coachMemory: null, coachState: null, e1rmHistories: [],
     })
     vi.mocked(loadRecentHistory).mockResolvedValue([])
     vi.mocked(applyAddDeloadChanges).mockImplementationOnce(async (_client, { changes }) => {
