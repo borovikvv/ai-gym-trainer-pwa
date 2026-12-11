@@ -1,11 +1,17 @@
 // Issue #67 (#36 decomposition): all `any` replaced with concrete types.
-import type { WorkoutHistoryEntry } from '../../shared/types.js'
 import { nonFatal, type DbClient } from '../dbClient.js'
 import { computeCoachState } from '../coachState.js'
 import { computeCoachMemory } from '../coachMemory.js'
 import { buildGeneratedPlannedWorkout } from '../plannedWorkoutGenerator.js'
 import { dateToDateOnly, groupBy, nextPlannedDatesFromProfile, normalizeProgramExercise, resolveSessionAnchor, type NormalizedProgramExercise } from '../utils.js'
-import { loadExerciseLibrary, loadLatestAppliedAddDeload, loadRecentHistory, loadUserProfile, loadUserWorkoutDays } from './programService.js'
+import {
+  loadExerciseLibrary,
+  loadLatestAppliedAddDeload,
+  loadPullUpEligibility,
+  loadRecentHistory,
+  loadUserProfile,
+  loadUserWorkoutDays,
+} from './programService.js'
 import { formatWeight } from '../../shared/format.js'
 import { isTimedExerciseName } from '../../shared/muscleGroups.js'
 import { loadLongTermMemoryBlock } from '../coachLongTermMemory.js'
@@ -264,26 +270,27 @@ export async function replacePlannedTrainingRange(client: DbClient, { userId, da
 }
 
 export async function createGeneratedPlannedWorkoutForDate(client: DbClient, { userId, scheduledDate, source = 'coach', previousGeneratedWorkouts = [] }: CreateGeneratedPlannedWorkoutParams): Promise<PlannedWorkout | undefined> {
-  const [profile, workoutDays, exerciseLibrary, history, latestAppliedAddDeloadAt] = await Promise.all([
+  const [profile, workoutDays, exerciseLibrary, history, latestAppliedAddDeloadAt, pullUpEligibility] = await Promise.all([
     loadUserProfile(client, userId),
     loadUserWorkoutDays(client, userId),
     loadExerciseLibrary(client),
     loadRecentHistory(client, userId),
     loadLatestAppliedAddDeload(client, userId),
-  ]) as unknown as [Record<string, unknown>, unknown[], unknown[], unknown[], Date | null]
+    loadPullUpEligibility(client, userId),
+  ])
   // Issue #223: момент сессии — не полдень, а привычное время тренировки
   // (иначе для вечернего графика разрыв «пятница → воскресенье» считается как
   // один день вместо двух и обычный день расписания уезжает в «Разгрузку»).
-  const sessionAnchor = resolveSessionAnchor(scheduledDate, history as Array<{ completedAt?: string | Date | null }>)
+  const sessionAnchor = resolveSessionAnchor(scheduledDate, history)
   // Issue #444: назначенная агентом разгрузка делает пересобранные тренировки
   // недели разгрузочными — без этого новая неделя осталась бы обычной.
-  const coachState = computeCoachState({ profile, workoutDays: workoutDays as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["workoutDays"], history: history as unknown as WorkoutHistoryEntry[], now: sessionAnchor, exerciseLibrary: exerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["exerciseLibrary"], earlyDeloadAssignedAt: latestAppliedAddDeloadAt })
+  const coachState = computeCoachState({ profile, workoutDays: workoutDays as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["workoutDays"], history, now: sessionAnchor, exerciseLibrary: exerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["exerciseLibrary"], earlyDeloadAssignedAt: latestAppliedAddDeloadAt })
   const enrichedExerciseLibrary = enrichExerciseLibraryWithWorkoutDays(exerciseLibrary, workoutDays)
-  const coachMemory = computeCoachMemory({ profile, exerciseLibrary: enrichedExerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachMemory>[0]>["exerciseLibrary"], history: history as unknown as WorkoutHistoryEntry[], coachState, now: sessionAnchor })
+  const coachMemory = computeCoachMemory({ profile, exerciseLibrary: enrichedExerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachMemory>[0]>["exerciseLibrary"], history, coachState, now: sessionAnchor })
   // Issue #166: сессия планируется под остаток недельной цели по группам.
   // Оба чтения необязательные и идут внутри транзакции создания — только через
   // nonFatal, иначе их сбой роняет сам insert (см. комментарий в dbClient).
-  const weeklyVolume = await nonFatal(client, 'weeklyVolume', () => loadWeeklyVolumeStatus(client, userId, { history: history as unknown as WorkoutHistoryEntry[], now: sessionAnchor }), {} as Record<string, WeeklyVolumeStatus>)
+  const weeklyVolume = await nonFatal(client, 'weeklyVolume', () => loadWeeklyVolumeStatus(client, userId, { history, now: sessionAnchor }), {} as Record<string, WeeklyVolumeStatus>)
   const longTermMemory = await nonFatal(client, 'longTermMemory', () => loadLongTermMemoryBlock(client, userId), '')
   // Issue #219: генерация отдельного дня (тап по календарю) шла с пустым
   // контекстом ротации — детерминированный генератор с одинаковыми входами
@@ -292,7 +299,18 @@ export async function createGeneratedPlannedWorkoutForDate(client: DbClient, { u
   // свежее строк в БД, поэтому идут первыми.
   const storedContext = await nonFatal(client, 'rotationContext', () => loadPreviousGeneratedWorkoutContext(client, { userId, scheduledDate }), [] as Array<{ scheduledDate: string; exercises: unknown[] }>)
   const rotationContext = [...previousGeneratedWorkouts, ...storedContext]
-  const generated = await buildGeneratedPlannedWorkout({ profile, scheduledDate, coachState, coachMemory, exerciseLibrary: enrichedExerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachMemory>[0]>["exerciseLibrary"], history: history as unknown as WorkoutHistoryEntry[], previousGeneratedWorkouts: rotationContext as unknown as NonNullable<Parameters<typeof buildGeneratedPlannedWorkout>[0]>["previousGeneratedWorkouts"], longTermMemory: [longTermMemory, formatWeeklyVolumeForPrompt(weeklyVolume)].filter(Boolean).join('\n'), weeklyVolume })
+  const generated = await buildGeneratedPlannedWorkout({
+    profile,
+    scheduledDate,
+    coachState,
+    coachMemory,
+    exerciseLibrary: enrichedExerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachMemory>[0]>['exerciseLibrary'],
+    history,
+    pullUpEligibility,
+    previousGeneratedWorkouts: rotationContext as unknown as NonNullable<Parameters<typeof buildGeneratedPlannedWorkout>[0]>['previousGeneratedWorkouts'],
+    longTermMemory: [longTermMemory, formatWeeklyVolumeForPrompt(weeklyVolume)].filter(Boolean).join('\n'),
+    weeklyVolume,
+  })
   const id = `planned-${userId}-${scheduledDate}-${Date.now()}`
   await insertGeneratedPlannedWorkout(client, { id, userId, generated, source })
   // Issue #219: выборка сужена до самого дня — общий список обрезан по limit и
@@ -355,24 +373,37 @@ export async function cascadeRegenerateFutureWorkouts(
 }
 
 export async function regeneratePlannedWorkout(client: DbClient, { plannedWorkoutId, userId, scheduledDate, refineWithLlm = false }: RegeneratePlannedWorkoutParams): Promise<void> {
-  const [profile, workoutDays, exerciseLibrary, history, latestAppliedAddDeloadAt] = await Promise.all([
+  const [profile, workoutDays, exerciseLibrary, history, latestAppliedAddDeloadAt, pullUpEligibility] = await Promise.all([
     loadUserProfile(client, userId),
     loadUserWorkoutDays(client, userId),
     loadExerciseLibrary(client),
     loadRecentHistory(client, userId),
     loadLatestAppliedAddDeload(client, userId),
-  ]) as unknown as [Record<string, unknown>, unknown[], unknown[], unknown[], Date | null]
+    loadPullUpEligibility(client, userId),
+  ])
   // Issue #223: тот же якорь, что и при первой генерации — иначе перегенерация
   // считала бы готовность по другому моменту суток.
-  const sessionAnchor = resolveSessionAnchor(scheduledDate, history as Array<{ completedAt?: string | Date | null }>)
-  const coachState = computeCoachState({ profile, workoutDays: workoutDays as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["workoutDays"], history: history as unknown as WorkoutHistoryEntry[], now: sessionAnchor, exerciseLibrary: exerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["exerciseLibrary"], earlyDeloadAssignedAt: latestAppliedAddDeloadAt })
+  const sessionAnchor = resolveSessionAnchor(scheduledDate, history)
+  const coachState = computeCoachState({ profile, workoutDays: workoutDays as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["workoutDays"], history, now: sessionAnchor, exerciseLibrary: exerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["exerciseLibrary"], earlyDeloadAssignedAt: latestAppliedAddDeloadAt })
   const previousGeneratedWorkouts = await loadPreviousGeneratedWorkoutContext(client, { userId, scheduledDate, excludeId: plannedWorkoutId })
   const enrichedExerciseLibrary = enrichExerciseLibraryWithWorkoutDays(exerciseLibrary, workoutDays)
-  const coachMemory = computeCoachMemory({ profile, exerciseLibrary: enrichedExerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachMemory>[0]>["exerciseLibrary"], history: history as unknown as WorkoutHistoryEntry[], coachState, now: sessionAnchor })
+  const coachMemory = computeCoachMemory({ profile, exerciseLibrary: enrichedExerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachMemory>[0]>["exerciseLibrary"], history, coachState, now: sessionAnchor })
   // Issue #166: сессия планируется под остаток недельной цели по группам.
-  const weeklyVolume = await nonFatal(client, 'weeklyVolume', () => loadWeeklyVolumeStatus(client, userId, { history: history as unknown as WorkoutHistoryEntry[], now: sessionAnchor }), {} as Record<string, WeeklyVolumeStatus>)
+  const weeklyVolume = await nonFatal(client, 'weeklyVolume', () => loadWeeklyVolumeStatus(client, userId, { history, now: sessionAnchor }), {} as Record<string, WeeklyVolumeStatus>)
   const longTermMemory = await nonFatal(client, 'longTermMemory', () => loadLongTermMemoryBlock(client, userId), '')
-  const generated = await buildGeneratedPlannedWorkout({ profile, scheduledDate, coachState, coachMemory, exerciseLibrary: enrichedExerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachMemory>[0]>["exerciseLibrary"], history: history as unknown as WorkoutHistoryEntry[], previousGeneratedWorkouts: previousGeneratedWorkouts as unknown as NonNullable<Parameters<typeof buildGeneratedPlannedWorkout>[0]>["previousGeneratedWorkouts"], longTermMemory: [longTermMemory, formatWeeklyVolumeForPrompt(weeklyVolume)].filter(Boolean).join('\n'), refineWithLlm, weeklyVolume })
+  const generated = await buildGeneratedPlannedWorkout({
+    profile,
+    scheduledDate,
+    coachState,
+    coachMemory,
+    exerciseLibrary: enrichedExerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachMemory>[0]>['exerciseLibrary'],
+    history,
+    pullUpEligibility,
+    previousGeneratedWorkouts: previousGeneratedWorkouts as unknown as NonNullable<Parameters<typeof buildGeneratedPlannedWorkout>[0]>['previousGeneratedWorkouts'],
+    longTermMemory: [longTermMemory, formatWeeklyVolumeForPrompt(weeklyVolume)].filter(Boolean).join('\n'),
+    refineWithLlm,
+    weeklyVolume,
+  })
   await client.query('delete from public.planned_workout_exercises where planned_workout_id = $1', [plannedWorkoutId])
   // Issue #302: черновик хранит состав по workout_day_id, который переживает пересборку —
   // без чистки он протухает и перекрывает свежий план на вкладке «План».

@@ -13,6 +13,11 @@ import type { CompletedExerciseHistory, WorkoutHistoryEntry, WorkoutSet } from '
 export const ASSISTED_PULL_UP_ID = 'assisted-pull-up'
 export const PULL_UP_ID = 'pull-up'
 
+export interface PullUpEligibility {
+  hasPullUpBaseline: boolean
+  assistedGraduated: boolean
+}
+
 const PULL_UP_NAME = 'Подтягивания'
 
 function newestFirst(history: WorkoutHistoryEntry[] | undefined): WorkoutHistoryEntry[] {
@@ -87,12 +92,13 @@ export function passesAssistedGraduation(
   exerciseId: string,
   history: WorkoutHistoryEntry[] | undefined,
   libraryExerciseIds: string[],
+  eligibility?: PullUpEligibility,
 ): boolean {
   const id = canonicalExerciseId(exerciseId)
-  if (id === PULL_UP_ID) return hasPullUpBaseline(history)
+  if (id === PULL_UP_ID) return eligibility?.hasPullUpBaseline ?? hasPullUpBaseline(history)
   if (id === ASSISTED_PULL_UP_ID) {
     const pullUpInLibrary = libraryExerciseIds.some((libraryId) => canonicalExerciseId(libraryId) === PULL_UP_ID)
-    return !(pullUpInLibrary && isAssistedGraduated(history))
+    return !(pullUpInLibrary && (eligibility?.assistedGraduated ?? isAssistedGraduated(history)))
   }
   return true
 }

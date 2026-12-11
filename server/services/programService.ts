@@ -1,6 +1,8 @@
 // Issue #67 (#36 decomposition): all `any` replaced with concrete types.
 // Removed `// @ts-nocheck` pragma — the file now compiles under tsc.
 import type { CoachState, WorkoutHistoryEntry } from '../../shared/types.js'
+import { canonicalExerciseId } from '../../shared/exerciseIdentity.js'
+import { ASSISTED_PULL_UP_ID, PULL_UP_ID, type PullUpEligibility } from '../../shared/pullUpProgression.js'
 import { nonFatal, type DbClient } from '../dbClient.js'
 import type { NormalizedProfile } from '../utils.js'
 import { computeCoachState } from '../coachState.js'
@@ -388,6 +390,33 @@ export async function loadRecentHistory(client: DbClient, userId: string) {
       }),
     }
   }) as unknown as WorkoutHistoryEntry[]
+}
+
+/** Issue #486: допуск к подтягиваниям вычисляется по всей истории этой пары. */
+export async function loadPullUpEligibility(client: DbClient, userId: string): Promise<PullUpEligibility> {
+  const exerciseIds = [ASSISTED_PULL_UP_ID, PULL_UP_ID]
+  const { rows } = await client.query(
+    `select w.exercise_id,
+            bool_or(w.completed is true and w.weight = 0 and w.reps > 0) as has_zero
+     from public.workout_sessions s
+     join public.workout_sets w on w.session_id = s.id and w.user_id = s.user_id
+     where s.user_id = $1
+       and (w.exercise_id = any($2::text[]) or w.exercise_id like any($3::text[]))
+     group by s.id, s.completed_at, w.exercise_id
+     order by s.completed_at desc, s.id, w.exercise_id`,
+    [userId, exerciseIds, exerciseIds.map((id) => `${id}-%`)],
+  )
+  const entries = rows.map((row) => ({
+    exerciseId: canonicalExerciseId(String(row.exercise_id ?? '')),
+    hasZero: row.has_zero === true,
+  }))
+  const latestAssisted = entries.find(({ exerciseId }) => exerciseId === ASSISTED_PULL_UP_ID)
+  return {
+    hasPullUpBaseline: entries.some(({ exerciseId, hasZero }) => (
+      exerciseId === PULL_UP_ID || (exerciseId === ASSISTED_PULL_UP_ID && hasZero)
+    )),
+    assistedGraduated: latestAssisted?.hasZero ?? false,
+  }
 }
 
 /**

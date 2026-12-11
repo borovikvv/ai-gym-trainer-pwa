@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { blockedSwapSlotIds as computeBlockedSwapSlots, buildGeneratedPlannedWorkout } from './plannedWorkoutGenerator.js'
+import * as plannedWorkoutAdvisor from './services/plannedWorkoutAdvisor.js'
 import { emptyPreferences, emptyWeeklyContext } from './workoutExerciseEligibility.js'
 
 const profile = {
@@ -3006,6 +3007,28 @@ describe('Issue #370: переход с гравитрона на обычные
       gravitronSession('2026-10-06T18:00:00Z', [15, 15]),
     ])
     expect(ids).toContain('assisted-pull-up')
+  })
+
+  it('гравитрон после выпуска закрыт и для LLM-замен (#486)', async () => {
+    const refine = vi.spyOn(plannedWorkoutAdvisor, 'refinePlannedWorkoutPrescriptions')
+      .mockImplementation(async ({ baseline }) => ({ exercises: baseline, swaps: new Map(), source: 'rules' }))
+    try {
+      const plan = await buildGeneratedPlannedWorkout({
+        profile: backProfile,
+        scheduledDate: new Date().toISOString().slice(0, 10),
+        coachState: readyState,
+        exerciseLibrary: [gravitron, pullUp],
+        pullUpEligibility: { hasPullUpBaseline: true, assistedGraduated: true },
+        refineWithLlm: true,
+      })
+
+      expect(plan.exercises.map((exercise) => exercise.exerciseId)).toEqual(['pull-up'])
+      expect(refine).toHaveBeenCalledOnce()
+      expect(refine.mock.calls[0][0].allowedAlternatives.map((exercise) => exercise.exerciseId))
+        .not.toContain('assisted-pull-up')
+    } finally {
+      refine.mockRestore()
+    }
   })
 })
 

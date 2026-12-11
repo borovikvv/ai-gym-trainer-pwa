@@ -20,6 +20,7 @@ vi.mock('./services/programService.js', () => ({
   loadUserWorkoutDays: vi.fn().mockResolvedValue([]),
   loadExerciseLibrary: vi.fn().mockResolvedValue([]),
   loadRecentHistory: vi.fn().mockResolvedValue([]),
+  loadPullUpEligibility: vi.fn().mockResolvedValue({ hasPullUpBaseline: false, assistedGraduated: false }),
   // Issue #444: генератор читает назначение разгрузки агентом.
   loadLatestAppliedAddDeload: vi.fn().mockResolvedValue(null),
 }))
@@ -32,6 +33,10 @@ vi.mock('./weeklyVolumeTargets.js', () => ({
 }))
 
 const { createGeneratedPlannedWorkoutForDate, regeneratePlannedWorkout } = await import('./services/plannedWorkoutService.js')
+const { loadPullUpEligibility, loadRecentHistory } = await import('./services/programService.js')
+const { computeCoachState } = await import('./coachState.js')
+const { computeCoachMemory } = await import('./coachMemory.js')
+const { loadWeeklyVolumeStatus } = await import('./weeklyVolumeTargets.js')
 
 const shiftDate = (dateOnly, days) => {
   const date = new Date(`${dateOnly}T00:00:00.000Z`)
@@ -190,5 +195,29 @@ describe('issue #219: контекст ротации не обрезается 
 
     expect(contextDates()[0]).toBe('2026-08-10')
     expect(contextDates()).toContain('2026-08-09')
+  })
+
+  it.each([
+    ['создание', createGeneratedPlannedWorkoutForDate],
+    ['пересборка', regeneratePlannedWorkout],
+  ])('%s передаёт допуск отдельно от 16 сессий (#486)', async (_, generate) => {
+    const client = fakePlannedWorkoutsClient()
+    const userId = 'vyacheslav'
+    const scheduledDate = new Date().toISOString().slice(0, 10)
+    const history = Array.from({ length: 16 }, (_, index) => ({
+      id: `session-${index}`,
+      completedAt: shiftDate(scheduledDate, -index - 1),
+      exercises: [],
+    }))
+    const pullUpEligibility = { hasPullUpBaseline: true, assistedGraduated: true }
+    loadRecentHistory.mockResolvedValueOnce(history)
+    loadPullUpEligibility.mockResolvedValueOnce(pullUpEligibility)
+
+    await generate(client, { userId, scheduledDate, plannedWorkoutId: 'planned-1' })
+
+    expect(computeCoachState).toHaveBeenLastCalledWith(expect.objectContaining({ history }))
+    expect(computeCoachMemory).toHaveBeenLastCalledWith(expect.objectContaining({ history }))
+    expect(loadWeeklyVolumeStatus).toHaveBeenLastCalledWith(client, userId, expect.objectContaining({ history }))
+    expect(buildGeneratedPlannedWorkout).toHaveBeenLastCalledWith(expect.objectContaining({ history, pullUpEligibility }))
   })
 })
