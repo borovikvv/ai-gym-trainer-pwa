@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import { loadProgramData, loadPullUpEligibility, updateProgramExercise } from './services/programService.js'
+import { computeCoachState } from './coachState.js'
+import {
+  loadProgramData,
+  loadPullUpEligibility,
+  loadRecentHistory,
+  updateProgramExercise,
+} from './services/programService.js'
+import { dateToDateOnly, endOfWeek, startOfWeek } from './utils.js'
+import { buildWeeklyMuscleFacts, buildWeeklyVolumeStatus } from './weeklyVolumeTargets.js'
+import { orderPatternByWeeklyDeficit } from './workoutPatternRotation.js'
 
 describe('loadPullUpEligibility (#486)', () => {
   const assisted = (hasZero) => ({ exercise_id: 'assisted-pull-up', has_zero: hasZero })
@@ -33,6 +42,67 @@ describe('loadPullUpEligibility (#486)', () => {
     )
     const [[sql]] = client.query.mock.calls
     expect(sql).toContain('w.user_id = s.user_id')
+  })
+})
+
+describe('loadRecentHistory — группы упражнений для недельного объёма (#484)', () => {
+  it('французский жим с суффиксом замены идёт в руки, грудь остаётся в первых пяти слотах', async () => {
+    const userId = 'athlete'
+    const now = endOfWeek(new Date())
+    const session = (id, daysAgo) => ({
+      id,
+      user_id: userId,
+      completed_at: new Date(now.getTime() - daysAgo * 86_400_000),
+      total_volume: 0,
+    })
+    const sessions = [session('newer', 3), session('older', 5)]
+    const skullCrusherId = 'skull-crusher-replacement-42-heavy'
+    const completedSets = (sessionId, id, name, count) => Array.from({ length: count }, (_, index) => ({
+      session_id: sessionId,
+      exercise_id: id,
+      exercise_name: name,
+      set_index: index + 1,
+      weight: 20,
+      reps: 8,
+      rpe: 7,
+      completed: true,
+    }))
+    const sets = [
+      ...completedSets('older', 'bench-press', 'Жим лёжа', 3),
+      ...completedSets('older', skullCrusherId, 'Французский жим лёжа', 3),
+      ...completedSets('newer', 'push-up', 'Отжимания', 2),
+      ...completedSets('newer', 'custom-pulldown', 'Тяга верхнего блока', 1),
+    ]
+    const library = [
+      { id: 'bench-press', muscle_group: 'Грудь' },
+      { id: 'push-up', muscle_group: 'Грудь' },
+      { id: 'skull-crusher', muscle_group: 'Руки · трицепс' },
+    ]
+    const result = (rows) => ({ rows, rowCount: rows.length })
+    const client = {
+      query: vi.fn(async (sql, params) => {
+        if (sql.includes('from public.workout_sessions')) return result(sessions)
+        if (sql.includes('from public.workout_sets')) return result(sets)
+        if (sql.includes('from public.exercise_library')) return result(library.filter((row) => params[0].includes(row.id)))
+        return result([])
+      }),
+    }
+
+    const history = await loadRecentHistory(client, userId)
+    const facts = buildWeeklyMuscleFacts(history, dateToDateOnly(startOfWeek(now)), dateToDateOnly(now))
+    const volume = buildWeeklyVolumeStatus({ chest: { targetSets: 8 } }, facts)
+
+    expect(volume.chest).toMatchObject({ actualSets: 5, remainingSets: 3 })
+    expect(facts.arms.sets).toBe(3)
+    expect(facts.back.sets).toBe(1)
+    expect(computeCoachState({ history, now }).volumeSnapshots.chest.weeklySets).toBe(5)
+    const pattern = orderPatternByWeeklyDeficit(['chest', 'legs', 'back', 'arms', 'shoulders', 'core'], volume)
+    expect(pattern.slice(0, 5)).toContain('chest')
+    expect(history[1].exercises).toContainEqual(expect.objectContaining({
+      exerciseId: skullCrusherId,
+      muscleGroup: 'Руки · трицепс',
+    }))
+    expect(client.query.mock.calls.filter(([sql]) => sql.includes('from public.exercise_library'))).toHaveLength(1)
   })
 })
 

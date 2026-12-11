@@ -363,6 +363,13 @@ export async function loadRecentHistory(client: DbClient, userId: string) {
       [sessionIds],
     ),
   ])
+  // Issue #484: объём групп берёт классификацию из справочника, включая
+  // упражнения, записанные под суффиксами замен.
+  const canonicalIds = [...new Set(sets.rows.map((row) => canonicalExerciseId(String(row.exercise_id ?? ''))))].filter(Boolean)
+  const library = canonicalIds.length > 0
+    ? await client.query('select id, muscle_group from public.exercise_library where id = any($1)', [canonicalIds])
+    : { rows: [] }
+  const muscleGroups = new Map(library.rows.map((row) => [String(row.id), String(row.muscle_group ?? '')]))
   const setsBySession = groupBy(sets.rows, 'session_id')
   const progressionsBySession = groupBy(progressions.rows, 'session_id')
   return sessions.rows.map((row) => {
@@ -378,9 +385,11 @@ export async function loadRecentHistory(client: DbClient, userId: string) {
       readinessCheckIn: (row.readiness_check_in ?? null) as WorkoutHistoryEntry['readinessCheckIn'],
       exercises: [...setsByExercise.entries()].map(([exerciseId, exerciseSets]) => {
         const progression = progressionsByExercise.get(exerciseId) ?? {}
+        const muscleGroup = muscleGroups.get(canonicalExerciseId(exerciseId))
         return {
           exerciseId,
           exerciseName: String(progression.exercise_name ?? exerciseSets[0]?.exercise_name ?? exerciseId),
+          ...(muscleGroup ? { muscleGroup } : {}),
           pain: exerciseSets.some((set) => Boolean(set.pain)),
           sets: exerciseSets.map(normalizeSet),
           nextRecommendedWeight: Number(progression.recommended_weight ?? exerciseSets[0]?.weight ?? 0),
