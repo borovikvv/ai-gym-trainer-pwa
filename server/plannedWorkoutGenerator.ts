@@ -20,7 +20,7 @@ import { buildCoachDecision } from './coachDecision.js'
 import type { WeeklyVolumeStatus } from './weeklyVolumeTargets.js'
 import { getUserTrainingPolicy } from './userTrainingPolicies.js'
 import { canonicalExerciseId } from '../shared/exerciseIdentity.js'
-import { passesAssistedGraduation } from '../shared/pullUpProgression.js'
+import { passesAssistedGraduation, type PullUpEligibility } from '../shared/pullUpProgression.js'
 import { normalizeExerciseMuscleGroup, normalizeMuscleGroup } from '../shared/muscleGroups.js'
 import { generateCoachNarration } from './coachNarrator.js'
 // Issue #139: LLM уточняет предписания baseline-плана, кламп держит их в границах.
@@ -192,6 +192,7 @@ interface BuildGeneratedPlannedWorkoutInput {
   coachDecision?: CoachDecisionForGenerator | null
   exerciseLibrary?: LibraryExerciseInput[]
   history?: WorkoutHistoryEntry[]
+  pullUpEligibility?: PullUpEligibility
   previousGeneratedWorkouts?: PreviousGeneratedWorkout[]
   // Issue #106: structured analysis flags from coachProgressAnalysis (#105)
   analysisResult?: ProgressAnalysis | null
@@ -307,6 +308,7 @@ export async function buildGeneratedPlannedWorkout({
   coachDecision = null,
   exerciseLibrary = [],
   history = [],
+  pullUpEligibility,
   previousGeneratedWorkouts = [],
   analysisResult = null,
   longTermMemory = '',
@@ -314,11 +316,12 @@ export async function buildGeneratedPlannedWorkout({
   weeklyVolume = null,
 }: BuildGeneratedPlannedWorkoutInput): Promise<GeneratedPlannedWorkout> {
   const fullLibrary = normalizeExerciseLibrary(exerciseLibrary)
-  // Issue #370: подтягивания назначаются только после нуля в гравитроне, а сам
-  // гравитрон после нуля снимается — фильтр здесь закрывает все пути выбора
-  // (слоты групп, филлеры, кор-финишер, альтернативы LLM).
+  // Issues #370 и #486: допуск к подтягиваниям применяется ко всему пулу,
+  // включая добор упражнений и замены LLM.
   const fullLibraryIds = fullLibrary.map((exercise) => exercise.id)
-  const library = fullLibrary.filter((exercise) => passesAssistedGraduation(exercise.id, history, fullLibraryIds))
+  const library = fullLibrary.filter((exercise) => (
+    passesAssistedGraduation(exercise.id, history, fullLibraryIds, pullUpEligibility)
+  ))
   const preferences = normalizePreferences(profile)
   // Issue #171: политика выводится из возраста профиля — передаём профиль,
   // а не один userId.

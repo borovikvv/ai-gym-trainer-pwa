@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { cascadeRegenerateFutureWorkouts, formatPlannedExerciseGoal } from './services/plannedWorkoutService.js'
+import {
+  cascadeRegenerateFutureWorkouts,
+  createGeneratedPlannedWorkoutForDate,
+  formatPlannedExerciseGoal,
+  regeneratePlannedWorkout,
+} from './services/plannedWorkoutService.js'
 import { nextPlannedDatesFromProfile } from './utils.js'
 
 describe('planned workout service formatting', () => {
@@ -157,5 +162,57 @@ describe('regeneratePlannedWorkout — чистит протухший черн�
     await cascadeRegenerateFutureWorkouts(client, { userId: 'vyacheslav', limit: 1 })
 
     expect(client.draftDeletes).toEqual([['planned-1', 'vyacheslav']])
+  })
+})
+
+describe.each([
+  ['создание', createGeneratedPlannedWorkoutForDate],
+  ['пересборка', regeneratePlannedWorkout],
+])('переход с гравитрона за окном истории (#486), %s', (_, generate) => {
+  it.each([true, false])('план сохраняет допуск (pull-up в окне: %s)', async (recentPullUps) => {
+    const userId = 'athlete'
+    const scheduledDate = new Date().toISOString().slice(0, 10)
+    const sessions = Array.from({ length: 23 }, (_, index) => ({
+      id: `session-${index}`,
+      user_id: userId,
+      workout_day_id: 'day-a',
+      completed_at: new Date(Date.parse(scheduledDate) - (9 + index * 2) * 86_400_000).toISOString(),
+      total_volume: 0,
+    }))
+    const sets = sessions.map((session, index) => {
+      const exerciseId = index === 22 ? 'assisted-pull-up' : recentPullUps && index === 0 ? 'pull-up' : 'plank'
+      return { session_id: session.id, exercise_id: exerciseId, weight: 0, reps: 7, rpe: 8, completed: true }
+    })
+    const backExercise = { muscle_group: 'Спина', sets_count: 3, rep_min: 6, rep_max: 10, rest_seconds: 120 }
+    const library = [
+      { ...backExercise, id: 'assisted-pull-up', name: 'Подтягивания в гравитроне', target_weight: 35, weight_step: 5, equipment: 'machine', weight_direction: 'assistance' },
+      { ...backExercise, id: 'pull-up', name: 'Подтягивания', target_weight: 0, weight_step: 0, equipment: 'bodyweight', weight_direction: 'load' },
+    ]
+    const result = (rows) => ({ rows, rowCount: rows.length })
+    const client = {
+      query: vi.fn(async (sql, params) => {
+        if (sql.includes('from public.exercise_library')) return result(library)
+        if (sql.includes('join public.workout_sets')) {
+          return result(sets
+            .filter((row) => ['assisted-pull-up', 'pull-up'].includes(row.exercise_id))
+            .map((row) => ({ ...row, has_zero: row.weight === 0 })))
+        }
+        if (sql.includes('from public.workout_sessions')) {
+          const limit = Number(sql.match(/\blimit (\d+)/i)?.[1] ?? sessions.length)
+          return result(sessions.slice(0, limit))
+        }
+        if (sql.includes('from public.workout_sets')) {
+          return result(sets.filter((row) => params[0].includes(row.session_id)))
+        }
+        return result([])
+      }),
+    }
+
+    await generate(client, { userId, scheduledDate, plannedWorkoutId: 'planned-1' })
+
+    const prescriptions = client.query.mock.calls
+      .filter(([sql]) => sql.includes('insert into public.planned_workout_exercises'))
+      .map(([, params]) => ({ id: params[2], weight: params[7] }))
+    expect(prescriptions).toEqual([{ id: 'pull-up', weight: 0 }])
   })
 })

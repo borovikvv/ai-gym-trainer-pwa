@@ -1,5 +1,40 @@
 import { describe, expect, it, vi } from 'vitest'
-import { loadProgramData, updateProgramExercise } from './services/programService.js'
+import { loadProgramData, loadPullUpEligibility, updateProgramExercise } from './services/programService.js'
+
+describe('loadPullUpEligibility (#486)', () => {
+  const assisted = (hasZero) => ({ exercise_id: 'assisted-pull-up', has_zero: hasZero })
+  const pullUp = { exercise_id: 'pull-up-extra-42', has_zero: true }
+  const replaced = { exercise_id: 'assisted-pull-up-replacement-42-heavy', has_zero: true }
+
+  it.each([
+    ['старый ноль с суффиксом замены', [replaced], true, true],
+    ['возврат к помощи после нуля', [assisted(false), replaced], true, false],
+    ['только подтягивания со своим весом', [pullUp], true, false],
+    ['гравитрон без нулевого подхода', [assisted(false)], false, false],
+    ['похожий ID другого упражнения', [{ exercise_id: 'pull-up-machine', has_zero: true }], false, false],
+    ['нет истории', [], false, false],
+  ])('%s', async (_, rows, hasPullUpBaseline, assistedGraduated) => {
+    const client = { query: vi.fn().mockResolvedValue({ rows, rowCount: rows.length }) }
+
+    await expect(loadPullUpEligibility(client, 'athlete')).resolves.toEqual({
+      hasPullUpBaseline,
+      assistedGraduated,
+    })
+  })
+
+  it('читает подходы одного пользователя одним запросом', async () => {
+    const client = { query: vi.fn().mockResolvedValue({ rows: [], rowCount: 0 }) }
+
+    await loadPullUpEligibility(client, 'athlete')
+
+    expect(client.query).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('where s.user_id = $1'),
+      ['athlete', ['assisted-pull-up', 'pull-up'], ['assisted-pull-up-%', 'pull-up-%']],
+    )
+    const [[sql]] = client.query.mock.calls
+    expect(sql).toContain('w.user_id = s.user_id')
+  })
+})
 
 // Issue #316: GET /program-data отдавал программы и профили всех пользователей
 // без фильтра. Теперь сервис принимает allowlist и передаёт его во все

@@ -125,4 +125,17 @@ describe('passesAssistedGraduation', () => {
   it('остальные упражнения не затрагиваются', () => {
     expect(passesAssistedGraduation('lat-pulldown', [zero], library)).toBe(true)
   })
+
+  it('учитывает допуск из отдельной выборки, даже когда история окна пуста', () => {
+    const eligibility = { hasPullUpBaseline: true, assistedGraduated: true }
+    expect(passesAssistedGraduation('pull-up', [], library, eligibility)).toBe(true)
+    expect(passesAssistedGraduation('assisted-pull-up', [], library, eligibility)).toBe(false)
+    expect(passesAssistedGraduation('assisted-pull-up', [], ['assisted-pull-up'], eligibility)).toBe(true)
+  })
+
+  it('явный false имеет приоритет над результатом из окна', () => {
+    const eligibility = { hasPullUpBaseline: false, assistedGraduated: false }
+    expect(passesAssistedGraduation('pull-up', [zero], library, eligibility)).toBe(false)
+    expect(passesAssistedGraduation('assisted-pull-up', [zero], library, eligibility)).toBe(true)
+  })
 })
