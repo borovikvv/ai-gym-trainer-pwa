@@ -441,12 +441,16 @@ export async function regeneratePlannedWorkout(client: DbClient, { plannedWorkou
       )) return false
       // Только проверенные строки: новый черновик между SELECT и DELETE не затрагиваем.
       if (drafts.rows.length) await tx.query(
-        'delete from public.workout_drafts where workout_day_id = $1 and user_id = $2 and id = any($3)',
+        `delete from public.workout_drafts where workout_day_id = $1 and user_id = $2 and id = any($3)
+           and payload->>'closed' is distinct from 'true'`,
         [...key, drafts.rows.map(d => d.id)],
       )
     } else {
       // Явная пересборка в транзакции вызывающего (#302).
-      await tx.query('delete from public.workout_drafts where workout_day_id = $1 and user_id = $2', key)
+      await tx.query(
+        `delete from public.workout_drafts where workout_day_id = $1 and user_id = $2
+           and payload->>'closed' is distinct from 'true'`, key,
+      )
     }
     await tx.query('delete from public.planned_workout_exercises where planned_workout_id = $1', [plannedWorkoutId])
     await updateGeneratedPlannedWorkout(tx, { id: plannedWorkoutId, generated })

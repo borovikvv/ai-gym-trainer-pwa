@@ -103,6 +103,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('атомарный каскад
     expect(await state(pool)).toEqual(original)
   })
 
+  it('не удаляет отметку отмены при очистке пустых черновиков (#490)', async () => {
+    await pool.query('update workout_drafts set payload=$1', [{ closed: true }])
+    expect(await run(pool)).toBe(1)
+    expect((await pool.query('select payload from workout_drafts')).rows).toEqual([{ payload: { closed: true } }])
+  })
+
   it('отклоняет пустой состав', async () => {
     buildGeneratedPlannedWorkout.mockResolvedValueOnce(plan())
     expect(await run(pool)).toBe(0)
