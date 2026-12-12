@@ -301,11 +301,13 @@ export function buildSafeCoachPlan({
     let deloadIntensityTarget: string | undefined
     if (mesocycleDeload) {
       const deload = applyDeloadReduction({
+        name: exercise.name,
+        weightDirection: direction,
         setsCount,
         targetWeight,
         repMin,
         repMax,
-        weightStep: Number(exercise.weightStep ?? 2.5),
+        weightStep: Number(exercise.weightStep ?? exercise.weight_step ?? 2.5),
       })
       setsCount = deload.setsCount
       targetWeight = deload.targetWeight
