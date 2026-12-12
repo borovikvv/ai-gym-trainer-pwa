@@ -5,36 +5,8 @@ import { clearWorkoutDraftFromApi, isWorkoutApiConfigured, saveWorkoutDraftToApi
 import { persistActiveUserId } from './useProgramData'
 import type { ActiveWorkoutDraft } from './useProgramData'
 
-const ACTIVE_DRAFT_KEY = 'ai-gym-trainer:v0.1:active-draft'
-
-export function loadActiveWorkoutDraft(): ActiveWorkoutDraft | null {
-  try {
-    const raw = window.localStorage.getItem(ACTIVE_DRAFT_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<ActiveWorkoutDraft>
-    if (!parsed.userId || !parsed.workoutDayId || !parsed.logs) return null
-    return {
-      userId: parsed.userId,
-      workoutDayId: parsed.workoutDayId,
-      activeExerciseIndex: Number(parsed.activeExerciseIndex) || 0,
-      logs: parsed.logs,
-      // Issue #242: черновики старого формата состава дня не несут —
-      // оставляем поле пустым, восстановление тогда идёт по плановому дню.
-      ...(Array.isArray(parsed.exercises) ? { exercises: parsed.exercises } : {}),
-      savedAt: parsed.savedAt ?? new Date().toISOString(),
-    }
-  } catch {
-    return null
-  }
-}
-
-export function saveActiveWorkoutDraft(draft: ActiveWorkoutDraft & { id?: string }) {
-  window.localStorage.setItem(ACTIVE_DRAFT_KEY, JSON.stringify(draft))
-}
-
-export function clearLocalActiveWorkoutDraft() {
-  window.localStorage.removeItem(ACTIVE_DRAFT_KEY)
-}
+import { clearLocalActiveWorkoutDraft, closedAt, loadActiveWorkoutDraft, saveActiveWorkoutDraft } from '../data/workoutDraftStorage'
+export { loadActiveWorkoutDraft, saveActiveWorkoutDraft } from '../data/workoutDraftStorage'
 
 type UseDraftAutosaveOptions = {
   initialDraft: ActiveWorkoutDraft | null
@@ -115,7 +87,9 @@ export function useDraftAutosave({
     // рендера отстаёт на одно действие.
     nextSessionExercises: ExercisePlan[] = sessionExercises,
   ) => {
-    const savedAt = new Date().toISOString()
+    const previous = loadActiveWorkoutDraft(activeUserId, workoutDayId)
+    const last = previous ? Date.parse(previous.savedAt) : closedAt(activeDraftId())
+    const savedAt = new Date(Math.max(Date.now(), (last || 0) + 1)).toISOString()
     const savedAtText = formatDateTime(savedAt)
     const draft = {
       id: activeDraftId(),
@@ -128,23 +102,32 @@ export function useDraftAutosave({
     }
     saveActiveWorkoutDraft(draft)
     setDraftStatus(`Черновик сохранён · ${savedAtText}`)
+    const current = () => {
+      const latest = loadActiveWorkoutDraft()
+      return latest?.userId === activeUserId && latest.workoutDayId === workoutDayId && latest.savedAt === savedAt
+    }
     if (isWorkoutApiConfigured) {
       enqueueDraftApiCall(() => saveWorkoutDraftToApi(draft))
-        .then(() => setDraftStatus(`Черновик сохранён в базе · ${savedAtText}`))
-        .catch(() => setDraftStatus(`Черновик сохранён локально · ${savedAtText}`))
+        .then(() => current() && setDraftStatus(`Черновик сохранён в базе · ${savedAtText}`))
+        .catch(() => current() && setDraftStatus(`Черновик сохранён локально · ${savedAtText}`))
     }
     // Update the ref for visibilitychange/pagehide handlers.
-    latestPersistRef.current = () => saveActiveWorkoutDraft(draft)
+    latestPersistRef.current = () => {
+      // Не возвращаем закрытую сессию или старый снимок из другой вкладки.
+      if (current()) saveActiveWorkoutDraft(draft)
+    }
   }
 
   const clearActiveWorkoutDraft = (draftId = activeDraftId()) => {
-    clearLocalActiveWorkoutDraft()
+    const current = loadActiveWorkoutDraft(activeUserId, workoutDayId)
+    const at = Math.max(Date.now(), Date.parse(current?.savedAt ?? '') || 0)
+    clearLocalActiveWorkoutDraft(draftId, at)
     setDraftStatus('')
     latestPersistRef.current = null
     if (isWorkoutApiConfigured) {
       // Ошибку удаления больше не проглатываем: черновик, оставшийся в БД,
       // всплывёт как «восстановленная» тренировка на следующем запуске.
-      enqueueDraftApiCall(() => clearWorkoutDraftFromApi(draftId))
+      enqueueDraftApiCall(() => clearWorkoutDraftFromApi(draftId, new Date(at).toISOString()))
         .catch(() => setDraftStatus('Черновик не удалён из базы — уберём при следующем сохранении'))
     }
   }

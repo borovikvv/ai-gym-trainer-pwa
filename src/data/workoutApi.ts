@@ -79,17 +79,20 @@ export async function saveWorkoutDraftToApi(draft: WorkoutDraftPayload): Promise
   }
 }
 
-export async function loadActiveWorkoutDraftFromApi(userId: string): Promise<WorkoutDraftPayload | null> {
+export async function loadActiveWorkoutDraftFromApi(userId: string, day?: string): Promise<WorkoutDraftPayload | { closedAt: string } | null> {
   if (!apiBaseUrl) return null
-  const response = await apiFetch(`${apiBaseUrl}/api/workout-drafts/active?userId=${encodeURIComponent(userId)}`)
+  const params = new URLSearchParams({ userId })
+  if (day) params.set('workoutDayId', day)
+  const response = await apiFetch(`${apiBaseUrl}/api/workout-drafts/active?${params}`)
   if (!response.ok) throw new Error(`API draft load failed: ${response.status}`)
-  const body = (await response.json()) as { draft?: WorkoutDraftPayload | null }
+  const body = (await response.json()) as { draft?: WorkoutDraftPayload | null; closedAt?: string }
+  if (body.closedAt) return { closedAt: body.closedAt }
   return body.draft ?? null
 }
 
-export async function clearWorkoutDraftFromApi(draftId: string): Promise<void> {
+export async function clearWorkoutDraftFromApi(draftId: string, closedAt: string): Promise<void> {
   if (!apiBaseUrl) return
-  const response = await apiFetch(`${apiBaseUrl}/api/workout-drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' })
+  const response = await apiFetch(`${apiBaseUrl}/api/workout-drafts/${encodeURIComponent(draftId)}?closedAt=${encodeURIComponent(closedAt)}`, { method: 'DELETE' })
   if (!response.ok) {
     const body = await response.text()
     throw new Error(`API draft clear failed: ${response.status} ${body}`)

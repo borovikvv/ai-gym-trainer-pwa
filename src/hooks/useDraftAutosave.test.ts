@@ -207,3 +207,15 @@ describe('очистка черновика не гонится с сохран�
     expect(result.current.draftStatus).toMatch(/черновик/i)
   })
 })
+
+it('отложенный pagehide не откатывает более новую версию (#490)', async () => {
+  const { result } = renderAutosave([planned])
+  await act(async () => result.current.persistWorkoutDraft({}))
+  const next = {
+    ...loadActiveWorkoutDraft()!, savedAt: new Date(Date.now() + 1000).toISOString(),
+    logs: { [planned.id]: completedLog(planned.id, 50, 8) },
+  }
+  saveActiveWorkoutDraft(next)
+  window.dispatchEvent(new Event('pagehide'))
+  expect(loadActiveWorkoutDraft()?.logs).toEqual(next.logs)
+})

@@ -1221,10 +1221,10 @@ describe('deleteWorkoutDraft — владелец и отсутствующий 
     const result = await deleteWorkoutDraft(client, 'missing-id')
 
     expect(result).toBe(false)
-    expect(client.query.mock.calls.some(([text]) => text.includes('delete from public.workout_drafts'))).toBe(false)
+    expect(client.query.mock.calls.some(([text]) => text.includes('update public.workout_drafts'))).toBe(false)
   })
 
-  it('rejects с 403, когда владелец черновика вне allowlist, delete не вызывается', async () => {
+  it('rejects с 403, когда владелец черновика вне allowlist, черновик не меняется', async () => {
     const client = {
       query: vi.fn().mockImplementation(async (text) => {
         if (text.includes('select user_id from public.workout_drafts')) return { rows: [{ user_id: 'hacker' }], rowCount: 1 }
@@ -1233,10 +1233,10 @@ describe('deleteWorkoutDraft — владелец и отсутствующий 
     }
 
     await expect(deleteWorkoutDraft(client, 'draft-1')).rejects.toMatchObject({ statusCode: 403 })
-    expect(client.query.mock.calls.some(([text]) => text.includes('delete from public.workout_drafts'))).toBe(false)
+    expect(client.query.mock.calls.some(([text]) => text.includes('update public.workout_drafts'))).toBe(false)
   })
 
-  it('возвращает true и вызывает delete с этим id, когда владелец в allowlist', async () => {
+  it('возвращает true и закрывает черновик с этим id, когда владелец в allowlist', async () => {
     const client = {
       query: vi.fn().mockImplementation(async (text) => {
         if (text.includes('select user_id from public.workout_drafts')) return { rows: [{ user_id: 'vyacheslav' }], rowCount: 1 }
@@ -1247,8 +1247,8 @@ describe('deleteWorkoutDraft — владелец и отсутствующий 
     const result = await deleteWorkoutDraft(client, 'draft-1')
 
     expect(result).toBe(true)
-    const deleteCall = client.query.mock.calls.find(([text]) => text.includes('delete from public.workout_drafts'))
-    expect(deleteCall).toBeDefined()
-    expect(deleteCall[1]).toEqual(['draft-1'])
+    const closeCall = client.query.mock.calls.find(([text]) => text.includes('update public.workout_drafts'))
+    expect(closeCall).toBeDefined()
+    expect(closeCall[1]).toEqual(['draft-1'])
   })
 })
