@@ -1,3 +1,4 @@
+import { historyAtCompletion } from './sessionHistory.js'
 // Issue #67 (#36 decomposition): all `any` replaced with concrete types.
 import type { CoachState, WorkoutHistoryEntry } from '../../shared/types.js'
 import { nonFatal, type DbClient } from '../dbClient.js'
@@ -66,12 +67,13 @@ interface LlmPlan extends Partial<SafeCoachPlan> {
 const LLM_TIMEOUT_MS = 12000
 
 export async function planAndApplyNextWorkout(client: DbClient, completedEntry: CompletedEntry): Promise<SafeCoachPlan | null> {
-  const [profile, workoutDays, history, exerciseLibrary] = await Promise.all([
+  const [profile, workoutDays, recent, exerciseLibrary] = await Promise.all([
     loadUserProfile(client, completedEntry.userId),
     loadUserWorkoutDays(client, completedEntry.userId),
-    loadRecentHistory(client, completedEntry.userId),
+    loadRecentHistory(client, completedEntry.userId, completedEntry.completedAt),
     loadExerciseLibrary(client),
   ]) as unknown as [ProfileForPlanning, WorkoutDayRef[], WorkoutHistoryEntry[], unknown[]]
+  const history = historyAtCompletion(completedEntry as WorkoutHistoryEntry, recent)
   const nextWorkoutDay = chooseNextWorkoutDay({ workoutDays, completedWorkout: completedEntry })
   if (!nextWorkoutDay) return null
   // Issue #137: coachState для правки СЛЕДУЮЩЕЙ тренировки считаем на её дату,
@@ -90,7 +92,7 @@ export async function planAndApplyNextWorkout(client: DbClient, completedEntry: 
   const coachState = computeCoachState({
     profile,
     workoutDays: workoutDays as unknown as Parameters<typeof computeCoachState>[0]['workoutDays'],
-    history: [completedEntry as unknown as WorkoutHistoryEntry, ...history],
+    history,
     now: new Date(completedAt.getTime() + daysUntilNext * 86_400_000),
     exerciseLibrary: exerciseLibrary as unknown as Parameters<typeof computeCoachState>[0]['exerciseLibrary'],
   })
@@ -99,7 +101,7 @@ export async function planAndApplyNextWorkout(client: DbClient, completedEntry: 
     profile,
     workoutDays: workoutDays as unknown as Parameters<typeof buildSafeCoachPlan>[0]['workoutDays'],
     completedWorkout: completedEntry,
-    history: [completedEntry as unknown as WorkoutHistoryEntry, ...history],
+    history,
     now: new Date(completedEntry.completedAt ?? Date.now()),
     coachState,
     exerciseLibrary: exerciseLibrary as unknown as NonNullable<Parameters<typeof buildSafeCoachPlan>[0]>["exerciseLibrary"],
@@ -110,10 +112,10 @@ export async function planAndApplyNextWorkout(client: DbClient, completedEntry: 
   let analysisResult: ProgressAnalysis | null = null
   try {
     // Issue #173: bodyWeightKg для e1RM упражнений с помощью (гравитрон).
-    const e1rmHistories = buildAllExerciseE1RMHistories([completedEntry as unknown as WorkoutHistoryEntry, ...history], e1rmOptionsForProfile(profile))
+    const e1rmHistories = buildAllExerciseE1RMHistories(history, e1rmOptionsForProfile(profile))
     analysisResult = await analyzeProgress({
       userId: completedEntry.userId,
-      history: [completedEntry as unknown as WorkoutHistoryEntry, ...history],
+      history,
       e1rmHistories: e1rmHistories.map((h) => ({
         exerciseId: h.exerciseId,
         exerciseName: h.exerciseName,
@@ -136,7 +138,7 @@ export async function planAndApplyNextWorkout(client: DbClient, completedEntry: 
   // и проглоченная внутри ошибка чтения убила бы её целиком (см. dbClient).
   const longTermMemory = await nonFatal(client, 'longTermMemory', () => loadLongTermMemoryBlock(client, completedEntry.userId), '')
 
-  const llmPlan = await requestLlmCoachPlan({ profile, workoutDays, completedWorkout: completedEntry, history, nextWorkoutDay, coachState, exerciseLibrary, analysisResult, longTermMemory })
+  const llmPlan = await requestLlmCoachPlan({ profile, workoutDays, completedWorkout: completedEntry, history: history.slice(1), nextWorkoutDay, coachState, exerciseLibrary, analysisResult, longTermMemory })
 
   // Issue #107: LLM is primary, rules are guardrails.
   // If LLM gave a plan, use it (after clamping). Rules only fill in

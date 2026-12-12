@@ -1,3 +1,4 @@
+import { historyAtCompletion } from './sessionHistory.js'
 // Issue #67 (#36 decomposition): all `any` replaced with concrete types.
 import type { WorkoutHistoryEntry, ReadinessCheckIn, PostWorkoutSignalInput } from '../../shared/types.js'
 import type { DbClient } from '../dbClient.js'
@@ -291,11 +292,12 @@ export async function runPostWorkoutCoachChain(client: DbClient, sanitizedEntry:
   // Issue #108: also run analyzeProgress and compute decision.changes so
   // the training record captures the full analysis → decision → outcome loop.
   try {
-    const [coachStateForRecord, userProfileForRecord, exerciseLibraryForRecord, recentHistory] = await Promise.all([
-      loadCoachStateForUser(client, sanitizedEntry.userId!),
+    const recent = await loadRecentHistory(client, sanitizedEntry.userId!, sanitizedEntry.completedAt)
+    const fullHistory = historyAtCompletion(sanitizedEntry as unknown as WorkoutHistoryEntry, recent)
+    const [coachStateForRecord, userProfileForRecord, exerciseLibraryForRecord] = await Promise.all([
+      loadCoachStateForUser(client, sanitizedEntry.userId!, new Date(sanitizedEntry.completedAt!), fullHistory),
       loadUserProfile(client, sanitizedEntry.userId!),
       loadExerciseLibrary(client),
-      loadRecentHistory(client, sanitizedEntry.userId!),
     ])
 
     // Build a lookup map: exerciseId → { muscleGroup, repMin, repMax }
@@ -320,7 +322,6 @@ export async function runPostWorkoutCoachChain(client: DbClient, sanitizedEntry:
     // what the LLM knew at workout time (plateaus, overtraining, etc.)
     let analysisResult = null
     try {
-      const fullHistory = [sanitizedEntry as unknown as WorkoutHistoryEntry, ...recentHistory]
       // Issue #173: bodyWeightKg для e1RM упражнений с помощью (гравитрон).
       const e1rmHistories = buildAllExerciseE1RMHistories(fullHistory, e1rmOptionsForProfile(userProfileForRecord))
       analysisResult = await analyzeProgress({
@@ -346,7 +347,7 @@ export async function runPostWorkoutCoachChain(client: DbClient, sanitizedEntry:
     // Issue #108: compute changes by comparing this workout's exercises
     // with the previous workout's exercises
     const changes: TrainingRecordChange[] = []
-    const previousWorkout = recentHistory[0]
+    const previousWorkout = fullHistory[1]
     if (previousWorkout) {
       const prevExercises = new Map(
         (previousWorkout.exercises ?? []).map((e) => [e.exerciseId ?? '', e]),
@@ -379,7 +380,7 @@ export async function runPostWorkoutCoachChain(client: DbClient, sanitizedEntry:
     // расчёт не входит (computeSessionRepDeviation отсекает её по дате).
     const repDeviation = computeSessionRepDeviation(
       sanitizedEntry as unknown as Parameters<typeof computeSessionRepDeviation>[0],
-      recentHistory as unknown as Parameters<typeof computeSessionRepDeviation>[1],
+      fullHistory.slice(1) as unknown as Parameters<typeof computeSessionRepDeviation>[1],
     )
 
     // Issue #267: расхождение «назначено vs выполнено» по весу. Назначение

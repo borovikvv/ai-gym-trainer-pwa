@@ -332,7 +332,7 @@ export async function loadExerciseMovementMeta(
   }
 }
 
-export async function loadRecentHistory(client: DbClient, userId: string) {
+export async function loadRecentHistory(client: DbClient, userId: string, before?: string) {
   // Issue #74: limit was 8, which dropped the oldest workout in a 4-week
   // mesocycle cycle when the user trained 3x/week (3*4=12 workouts per cycle).
   // This caused computeMesocycleState to see fewer week buckets than actually
@@ -344,10 +344,10 @@ export async function loadRecentHistory(client: DbClient, userId: string) {
   const sessions = await client.query(
     `select id, user_id, workout_day_id, workout_day_name, completed_at, total_volume, readiness_check_in
      from public.workout_sessions
-     where user_id = $1
+     where user_id = $1${before ? ' and completed_at < $2::timestamptz' : ''}
      order by completed_at desc
      limit 16`,
-    [userId],
+    before ? [userId, before] : [userId],
   )
   const sessionIds = sessions.rows.map((row) => String(row.id))
   if (sessionIds.length === 0) return []
@@ -446,22 +446,22 @@ export async function loadLatestAppliedAddDeload(client: DbClient, userId: strin
   return Number.isNaN(date.getTime()) ? null : date
 }
 
-export async function loadCoachStateForUser(client: DbClient, userId: string, now: Date = new Date()): Promise<CoachState> {
+export async function loadCoachStateForUser(client: DbClient, userId: string, now: Date = new Date(), sessionHistory?: WorkoutHistoryEntry[]): Promise<CoachState> {
   // Two-pass path: compute coachMemory first (which itself needs a first-pass
   // coachState), then recompute coachState with coachMemory available so the
   // mesocycle engine can use weeklyBalance.muscleSetCounts for early MRV
   // triggers. Without this, /coach/state and /coach/memory would return
   // inconsistent mesocycle state.
-  const { coachState } = await loadCoachMemoryForUser(client, userId, now)
+  const { coachState } = await loadCoachMemoryForUser(client, userId, now, sessionHistory)
   return coachState
 }
 
-export async function loadCoachMemoryForUser(client: DbClient, userId: string, now: Date = new Date()) {
+export async function loadCoachMemoryForUser(client: DbClient, userId: string, now: Date = new Date(), sessionHistory?: WorkoutHistoryEntry[]) {
   const [profile, workoutDays, exerciseLibrary, history, coachDecisionLogs, volumeLandmarkOverrides, latestAppliedAddDeloadAt] = await Promise.all([
     loadUserProfile(client, userId),
     loadUserWorkoutDays(client, userId),
     loadExerciseLibrary(client),
-    loadRecentHistory(client, userId),
+    sessionHistory ?? loadRecentHistory(client, userId),
     loadRecentCoachDecisionLogs(client, userId),
     loadVolumeLandmarkOverrides(client, userId),
     loadLatestAppliedAddDeload(client, userId),
