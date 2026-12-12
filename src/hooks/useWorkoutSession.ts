@@ -24,14 +24,16 @@ export const createSets = (exercise: ExercisePlan, targetWeight = exercise.targe
     completed: false,
   }))
 
+// Ноль — назначение (в том числе для упражнений без веса). История нужна
+// только для старых планов без targetWeight. Замены уже учтены в withOwnHistoryWeight.
+export function plannedWeight(exercise: ExercisePlan, targets: Record<string, number>) {
+  return exercise.targetWeight ?? targets[exercise.id] ?? 0
+}
+
 export const createInitialLogs = (workoutDay: WorkoutDay | undefined, targets: Record<string, number> = {}) => {
   const first = workoutDay?.exercises[0]
   if (!first) return {}
-  // Issue #33: prefer exercise.targetWeight (from the planned workout, which
-  // accounts for mesocycle/deload/readiness) over nextTargets (from history,
-  // which is just "what was recommended last time" — may be stale or too high).
-  // Fall back to nextTargets only if targetWeight is 0 (e.g. bodyweight exercises).
-  const weight = first.targetWeight || targets[first.id] || 0
+  const weight = plannedWeight(first, targets)
   return { [first.id]: { exerciseId: first.id, pain: false, sets: createSets(first, weight) } }
 }
 
@@ -138,7 +140,7 @@ export function useWorkoutSetActions({
     exerciseId: exercise.id,
     pain: false,
     // Issue #33: prefer exercise.targetWeight (planned) over nextTargets (history).
-    sets: createSets(exercise, exercise.targetWeight || nextTargets[exercise.id] || 0),
+    sets: createSets(exercise, plannedWeight(exercise, nextTargets)),
   })
 
   function updateSet(setIndex: number, patch: Partial<SetDraft>) {
@@ -171,10 +173,10 @@ export function useWorkoutSetActions({
     setLogs((current) => {
       const existing = current[activeExercise.id] ?? createExerciseLog(activeExercise)
       const lastSet = existing.sets[existing.sets.length - 1]
+      const weight = lastSet?.weight ?? plannedWeight(activeExercise, nextTargets)
       const newSet: SetDraft = {
-        // Issue #33: prefer planned targetWeight over nextTargets from history.
-        weight: lastSet?.weight ?? (activeExercise.targetWeight || nextTargets[activeExercise.id] || 0),
-        weightInput: formatWeight(lastSet?.weight ?? (activeExercise.targetWeight || nextTargets[activeExercise.id] || 0)),
+        weight,
+        weightInput: formatWeight(weight),
         reps: 0,
         repsInput: '',
         rpe: lastSet?.rpe ?? 7,
