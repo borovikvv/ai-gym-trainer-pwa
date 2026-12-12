@@ -102,6 +102,7 @@ interface SanitizedEntry extends WorkoutHistoryEntryInput {
 }
 
 interface WorkoutDraft {
+  closed?: boolean
   id?: string
   userId?: string
   workoutDayId?: string
@@ -245,6 +246,11 @@ export async function saveWorkoutHistoryEntry(client: DbClient, entry: WorkoutHi
   }
   await saveWorkoutDebriefRecommendation(client, sanitizedEntry as unknown as Parameters<typeof saveWorkoutDebriefRecommendation>[1], debrief)
   await markPlannedWorkoutCompleted(client, sanitizedEntry)
+  // В одной транзакции с сессией. Даже если клиент потерял ответ и не смог
+  // выполнить DELETE, старый POST больше не воскресит этот черновик.
+  if (sanitizedEntry.userId && sanitizedEntry.workoutDayId) {
+    await closeDraft(client, sanitizedEntry.userId, sanitizedEntry.workoutDayId, sanitizedEntry.completedAt)
+  }
 
   return { debrief, sanitizedEntry, painLog }
 }
@@ -675,41 +681,48 @@ export async function markPlannedWorkoutCompleted(client: DbClient, entry: Pick<
   )
 }
 
-export async function saveWorkoutDraft(client: DbClient, draft: WorkoutDraft): Promise<string> {
-  const id = String(draft.id ?? `${draft.userId ?? 'unknown'}:${draft.workoutDayId ?? 'unknown'}`)
-  const userId = String(draft.userId ?? '')
-  const workoutDayId = String(draft.workoutDayId ?? '')
-  const activeExerciseIndex = Number(draft.activeExerciseIndex) || 0
-  const savedAt = draft.savedAt ? new Date(String(draft.savedAt)) : new Date()
-  const savedAtIso = Number.isNaN(savedAt.getTime()) ? new Date().toISOString() : savedAt.toISOString()
-  if (!userId || !workoutDayId || !draft.logs) {
-    const error: Error & { statusCode?: number } = new Error('userId, workoutDayId and logs are required')
-    error.statusCode = 400
-    throw error
-  }
+// После закрытия храним только маркер без подходов. Общий ключ и условие
+// ON CONFLICT сериализуют также POST и закрытие, пришедшие в обратном порядке.
+async function closeDraft(client: DbClient, userId: string, day: string, closedAt?: string) {
   await client.query(
-    `insert into public.workout_drafts (id, user_id, workout_day_id, active_exercise_index, payload, saved_at)
-     values ($1,$2,$3,$4,$5,$6)
-     on conflict (id) do update set
-       user_id = excluded.user_id,
-       workout_day_id = excluded.workout_day_id,
-       active_exercise_index = excluded.active_exercise_index,
-       payload = excluded.payload,
-       saved_at = excluded.saved_at`,
-    [id, userId, workoutDayId, activeExerciseIndex, draft, savedAtIso],
+    `insert into public.workout_drafts as d (id, user_id, workout_day_id, active_exercise_index, payload, saved_at)
+     values ($1,$2,$3,0,'{"closed":true}',coalesce($4::timestamptz, now()))
+     on conflict (id) do update set active_exercise_index = 0, payload = excluded.payload, saved_at = excluded.saved_at
+     where d.user_id = excluded.user_id and d.workout_day_id = excluded.workout_day_id
+       and d.saved_at <= excluded.saved_at`,
+    [`${userId}:${day}`, userId, day, closedAt ?? null],
   )
-  return id
 }
 
-export async function loadActiveWorkoutDraft(client: DbClient, userId: string): Promise<WorkoutDraft | null> {
+export async function saveWorkoutDraft(client: DbClient, draft: WorkoutDraft): Promise<string | null> {
+  const userId = String(draft.userId ?? '')
+  const workoutDayId = String(draft.workoutDayId ?? '')
+  const id = `${userId}:${workoutDayId}`
+  const savedAt = new Date(draft.savedAt ?? Date.now())
+  if (!userId || !workoutDayId || !draft.logs || !Number.isFinite(savedAt.getTime())) {
+    throw Object.assign(new Error('Invalid workout draft'), { statusCode: 400 })
+  }
+  const result = await client.query(
+    `insert into public.workout_drafts as d (id, user_id, workout_day_id, active_exercise_index, payload, saved_at)
+     values ($1,$2,$3,$4,$5,$6)
+     on conflict (id) do update set
+       active_exercise_index = excluded.active_exercise_index, payload = excluded.payload, saved_at = excluded.saved_at
+     where d.user_id = excluded.user_id and d.workout_day_id = excluded.workout_day_id
+       and (d.saved_at < excluded.saved_at or (d.saved_at = excluded.saved_at and d.payload = excluded.payload))`,
+    [id, userId, workoutDayId, Number(draft.activeExerciseIndex) || 0, { ...draft, closed: false }, savedAt.toISOString()],
+  )
+  return result.rowCount ? id : null
+}
+
+export async function loadActiveWorkoutDraft(client: DbClient, userId: string, day?: string): Promise<WorkoutDraft | null> {
   if (!userId) return null
   const result = await client.query(
     `select id, user_id, workout_day_id, active_exercise_index, payload, saved_at
      from public.workout_drafts
-     where user_id = $1
-     order by saved_at desc
-     limit 1`,
-    [userId],
+     where user_id = $1 and case when $2::text is null then payload->>'closed' is distinct from 'true'
+                               else workout_day_id = $2 end
+     order by saved_at desc limit 1`,
+    [userId, day ?? null],
   )
   const row = result.rows[0] as unknown as WorkoutDraftRow | undefined
   if (!row) return null
@@ -723,11 +736,22 @@ export async function loadActiveWorkoutDraft(client: DbClient, userId: string): 
   }
 }
 
-export async function deleteWorkoutDraft(client: DbClient, id: string): Promise<boolean> {
+export async function deleteWorkoutDraft(client: DbClient, id: string, closedAt?: string): Promise<boolean> {
+  // При отмене до первого POST канонический id уже известен клиенту.
+  const separator = id.indexOf(':')
+  if (closedAt && separator > 0 && separator < id.length - 1) {
+    const userId = assertAllowedRowOwner({ user_id: id.slice(0, separator) })
+    if (!Number.isFinite(Date.parse(closedAt))) throw Object.assign(new Error('Invalid closedAt'), { statusCode: 400 })
+    await closeDraft(client, userId, id.slice(separator + 1), closedAt)
+    return true
+  }
   const current = await client.query('select user_id from public.workout_drafts where id = $1', [id])
   if (current.rowCount === 0) return false
   assertAllowedRowOwner(current.rows[0])
-  await client.query('delete from public.workout_drafts where id = $1', [id])
+  await client.query(
+    `update public.workout_drafts set payload = '{"closed":true}', active_exercise_index = 0,
+       saved_at = greatest(saved_at, now()) where id = $1`, [id],
+  )
   return true
 }
 

@@ -5,6 +5,7 @@ import { applyLiveCoachSetUpdates } from '../domain/liveCoachSetUpdates'
 import { getCanonicalExerciseId } from '../domain/exerciseIdentity'
 import { buildNextTargets, type ExerciseLog, type WorkoutHistoryEntry } from '../domain/workoutHistory'
 import type { PlannedWorkout } from '../data/programApi'
+import { loadActiveWorkoutDraft } from '../data/workoutDraftStorage'
 import type { ActiveWorkoutDraft } from './useProgramData'
 import type { NextSetHint, SetDraft } from '../components/gymTypes'
 import { formatWeight } from '../lib/format'
@@ -363,7 +364,7 @@ type UseWorkoutNavigationOptions = {
   logs: Record<string, ExerciseLog>
   nextExercise: ExercisePlan | undefined
   nextTargets: Record<string, number>
-  draftStatus: string
+  activeUserId: string
   hasActiveDraft: boolean
   previewWorkoutDay: WorkoutDay
   manualWorkoutDaySelected: boolean
@@ -395,7 +396,7 @@ export function useWorkoutNavigation({
   logs,
   nextExercise,
   nextTargets,
-  draftStatus,
+  activeUserId,
   hasActiveDraft,
   previewWorkoutDay,
   manualWorkoutDaySelected,
@@ -430,16 +431,20 @@ export function useWorkoutNavigation({
     notify(`Выбран ${day.name}`)
   }
 
-  function startWorkout(day: WorkoutDay = import.meta.env.MODE === 'test' || manualWorkoutDaySelected ? activeWorkoutDayBase : nextPlannedWorkout?.workoutDay ?? trainingCalendar[0]?.workoutDay ?? activeWorkoutDayBase) {
+  function startWorkout(day: WorkoutDay = hasActiveDraft ? activeWorkoutDay
+    : import.meta.env.MODE === 'test' || manualWorkoutDaySelected ? activeWorkoutDayBase
+    : nextPlannedWorkout?.workoutDay ?? trainingCalendar[0]?.workoutDay ?? activeWorkoutDayBase) {
     // Issue #211: resume into the session only when the draft has at least one
     // completed set. An all-incomplete draft means the user just opened the
     // workout without doing anything — route to the preview and clear the
     // empty draft so it stops silently matching on every "Зал" tap.
-    const isMatchingDraft = day.id === activeWorkoutDay.id
-      && (draftStatus.startsWith('Черновик восстановлен') || hasActiveDraft)
-    const draftHasProgress = Object.values(logs).some((log) => log.sets.some((set) => set.completed))
-
-    if (isMatchingDraft && draftHasProgress) {
+    const stored = loadActiveWorkoutDraft(activeUserId, day.id)
+    const isMatchingDraft = day.id === activeWorkoutDay.id && (hasActiveDraft || !!stored)
+    if (stored && Object.values(stored.logs).some(log => log.sets.some(set => set.completed))) {
+      setActiveWorkoutDayId(day.id)
+      setActiveSessionWorkoutDay(stored.exercises?.length ? { ...day, exercises: stored.exercises } : day)
+      setActiveExerciseIndex(stored.activeExerciseIndex)
+      setLogs(stored.logs)
       navigate('session')
       return
     }
@@ -455,7 +460,8 @@ export function useWorkoutNavigation({
     // Issue #458: wake lock тоже берём из жеста, а не только из эффекта —
     // Safari требует transient activation для запроса, который станет живым.
     requestWakeLock()
-    setActiveSessionWorkoutDay(previewWorkoutDay)
+    // Адаптация готовности меняет назначение, но не ключ календарной сессии.
+    setActiveSessionWorkoutDay({ ...previewWorkoutDay, id: activeWorkoutDayBase.id })
     setActiveExerciseIndex(0)
     setRestRemainingSeconds(0)
     setCoachNextSetHint(null)

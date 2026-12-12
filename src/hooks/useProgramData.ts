@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ExercisePlan, WorkoutDay  } from '../../shared/types'
 import {
   fallbackProgramData,
@@ -13,7 +13,7 @@ import { isSupabaseConfigured, getSupabaseClient } from '../lib/supabaseClient'
 import { loadWorkoutHistoryFromSupabase } from '../data/workoutRepository'
 import { isWorkoutApiConfigured, loadActiveWorkoutDraftFromApi, loadWorkoutHistoryFromApi } from '../data/workoutApi'
 import { buildNextTargets, type ExerciseLog, type WorkoutHistoryEntry } from '../domain/workoutHistory'
-import { clearLocalActiveWorkoutDraft, saveActiveWorkoutDraft } from './useDraftAutosave'
+import { clearLocalActiveWorkoutDraft, closedAt, draftId, loadActiveWorkoutDraft, saveActiveWorkoutDraft } from '../data/workoutDraftStorage'
 
 export const WORKOUT_HISTORY_STORAGE_KEY = 'ai-gym-trainer:v0.1:history'
 export const ACTIVE_USER_STORAGE_KEY = 'ai-gym-trainer:v0.1:active-user'
@@ -153,7 +153,6 @@ export function useProgramData({
   const [restoredDraftKey, setRestoredDraftKey] = useState<string | null>(
     initialDraft ? `${initialDraft.userId}:${initialDraft.workoutDayId}` : null,
   )
-  const remoteDraftLoadedUsers = useRef(new Set<string>())
 
   useEffect(() => {
     if (!isProgramApiConfigured) return
@@ -165,7 +164,7 @@ export function useProgramData({
       setActiveUserIdState((currentUserId) => {
         const nextUserId = remoteProgramData.users.some((user) => user.id === currentUserId) ? currentUserId : firstUser.id
         const nextDays = remoteProgramData.workoutDaysByUser[nextUserId] ?? remoteProgramData.workoutDays
-        const draftForUser = initialDraft?.userId === nextUserId ? initialDraft : null
+        const draftForUser = loadActiveWorkoutDraft(nextUserId)
         const matchedDraftDay = draftForUser ? nextDays.find((day) => day.id === draftForUser.workoutDayId) : undefined
         const nextDay = matchedDraftDay ?? nextDays[0]
         if (draftForUser) {
@@ -209,40 +208,49 @@ export function useProgramData({
     return () => {
       cancelled = true
     }
-  }, [loadAttempt, initialDraft, setActiveExerciseIndex, setLogs, createInitialLogs, restoreSessionExercises, notify])
+  }, [loadAttempt, setActiveExerciseIndex, setLogs, createInitialLogs, restoreSessionExercises, notify])
 
   useEffect(() => {
-    if (!isWorkoutApiConfigured || !activeUserId || remoteDraftLoadedUsers.current.has(activeUserId)) return
-    remoteDraftLoadedUsers.current.add(activeUserId)
+    if (!activeUserId || programLoad.status !== 'ready') return
     let cancelled = false
-    loadActiveWorkoutDraftFromApi(activeUserId)
-      .then((draft) => {
-        if (cancelled) return
-        if (!draft) {
-          // API has no active draft — clear stale local draft if any.
-          // Without this, a stale localStorage draft (e.g. from before
-          // a DB reset) keeps hasActiveDraft=true indefinitely, causing
-          // the gym tab to skip readiness check-in (issue #32).
-          if (restoredDraftKey) {
-            clearLocalActiveWorkoutDraft()
-            setRestoredDraftKey(null)
-          }
-          return
-        }
-        setActiveUserId(draft.userId)
-        setActiveWorkoutDayId(draft.workoutDayId)
-        setActiveExerciseIndex(draft.activeExerciseIndex)
-        setLogs(draft.logs)
-        restoreSessionExercises(draft)
-        setRestoredDraftKey(`${draft.userId}:${draft.workoutDayId}`)
-        saveActiveWorkoutDraft(draft)
-        notify('Черновик тренировки восстановлен')
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
+    const before = loadActiveWorkoutDraft(activeUserId)
+    const restore = (draft: ActiveWorkoutDraft) => {
+      setActiveWorkoutDayId(draft.workoutDayId)
+      setActiveExerciseIndex(draft.activeExerciseIndex)
+      setLogs(draft.logs)
+      restoreSessionExercises(draft)
+      setRestoredDraftKey(draftId(draft))
     }
-  }, [activeUserId, restoredDraftKey, setActiveUserId, setActiveExerciseIndex, setLogs, restoreSessionExercises, notify])
+    // При смене профиля доступен и локальный черновик без связи.
+    void Promise.resolve().then(async () => {
+      if (cancelled) return
+      if (before && loadActiveWorkoutDraft(activeUserId)?.savedAt === before.savedAt) restore(before)
+      if (!isWorkoutApiConfigured) return
+      const remote = await loadActiveWorkoutDraftFromApi(activeUserId, before?.workoutDayId)
+      if (cancelled || !remote) return
+      // Сравниваем с диском после GET, а не с initialDraft первого рендера.
+      const current = loadActiveWorkoutDraft(activeUserId)
+      if (current?.savedAt !== before?.savedAt || current?.workoutDayId !== before?.workoutDayId) return
+      if ('closedAt' in remote) {
+        const at = Date.parse(remote.closedAt)
+        if (current && at >= Date.parse(current.savedAt)) {
+          clearLocalActiveWorkoutDraft(draftId(current), at)
+          setRestoredDraftKey(null)
+          setLogs({})
+          setActiveExerciseIndex(0)
+          restoreSessionExercises({ ...current, exercises: [], logs: {} })
+        }
+        return
+      }
+      if (remote.userId !== activeUserId || (current && remote.workoutDayId !== current.workoutDayId)) return
+      const at = Date.parse(remote.savedAt)
+      if (!(at > closedAt(draftId(remote))) || (current && at <= Date.parse(current.savedAt))) return
+      saveActiveWorkoutDraft(remote)
+      restore(remote)
+      notify('Черновик тренировки восстановлен')
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [activeUserId, programLoad.status, setActiveExerciseIndex, setLogs, restoreSessionExercises, notify])
 
   useEffect(() => {
     let cancelled = false

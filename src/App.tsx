@@ -11,7 +11,7 @@ import './App.css'
 import './warm-editorial-theme.css'
 import type { ExercisePlan, WorkoutDay, Screen } from '../shared/types'
 import { fallbackProgramData, loadCoachMemoryAndState, type CoachMemory, type CoachState } from './data/programApi'
-import { loadHistory, useProgramData } from './hooks/useProgramData'
+import { loadHistory, loadPersistedActiveUserId, useProgramData } from './hooks/useProgramData'
 import { loadActiveWorkoutDraft, useDraftAutosave } from './hooks/useDraftAutosave'
 import { useCoachRecommendations } from './hooks/useCoachRecommendations'
 import { createInitialLogs, useWorkoutNavigation, useWorkoutSession, useWorkoutSetActions } from './hooks/useWorkoutSession'
@@ -56,7 +56,7 @@ const fallbackFirstWorkoutDay = fallbackProgramData.workoutDays[0]
 const fallbackFirstUser = fallbackProgramData.users[0]
 
 function App() {
-  const [initialDraft] = useState(loadActiveWorkoutDraft)
+  const [initialDraft] = useState(() => loadActiveWorkoutDraft(loadPersistedActiveUserId() ?? undefined))
   // Show onboarding on first ever launch; user can skip or finish it.
   // Subsequent launches go straight to 'home'. The onboarding can also be
   // re-opened from UserProfileScreen.
@@ -93,8 +93,9 @@ function App() {
       : null,
   )
   const restoreSessionExercises = useCallback((draft: { workoutDayId: string; exercises?: ExercisePlan[] }) => {
-    if (!draft.exercises?.length) return
-    setDraftSessionExercises({ workoutDayId: draft.workoutDayId, exercises: draft.exercises })
+    setDraftSessionExercises(draft.exercises?.length
+      ? { workoutDayId: draft.workoutDayId, exercises: draft.exercises }
+      : null)
   }, [])
   const {
     programData,
@@ -233,6 +234,7 @@ function App() {
   // the readiness check-in screen and go straight to 'session'.
   const clearActiveWorkoutDraft = () => {
     clearDraftOriginal()
+    setDraftSessionExercises(null)
     setRestoredDraftKey(null)
   }
   const previewWorkoutDay = applyPreviewPainOverrides(
@@ -248,7 +250,7 @@ function App() {
 
   useEffect(() => {
     const nextWorkoutDay = nextPlannedWorkout?.workoutDay
-    if (!nextWorkoutDay || manualWorkoutDaySelected || activeSessionWorkoutDay) return
+    if (!nextWorkoutDay || manualWorkoutDaySelected || activeSessionWorkoutDay || restoredDraftKey) return
     if (activeWorkoutDayId === nextWorkoutDay.id) return
 
     setActiveWorkoutDayId(nextWorkoutDay.id)
@@ -258,6 +260,7 @@ function App() {
     activeSessionWorkoutDay,
     activeWorkoutDayId,
     manualWorkoutDaySelected,
+    restoredDraftKey,
     nextPlannedWorkout,
     nextTargets,
     setActiveExerciseIndex,
@@ -365,7 +368,7 @@ function App() {
     logs,
     nextExercise,
     nextTargets,
-    draftStatus,
+    activeUserId,
     hasActiveDraft: restoredDraftKey === activeDraftId(),
     previewWorkoutDay,
     manualWorkoutDaySelected,
@@ -452,7 +455,13 @@ function App() {
     setActiveWorkoutDayId,
     setActiveExerciseIndex,
     setLogs,
-    resetCoachTodayWorkout: () => { setCoachTodayWorkoutDay(null); setCoachTodaySummary("") },
+    resetCoachTodayWorkout: () => {
+      setActiveSessionWorkoutDay(null)
+      setDraftSessionExercises(null)
+      setRestoredDraftKey(null)
+      setCoachTodayWorkoutDay(null)
+      setCoachTodaySummary('')
+    },
     notify,
   })
 
@@ -616,7 +625,7 @@ function App() {
           {screen === 'home' && (
             <CoachHomePage
               activeWorkoutDay={activeWorkoutDay}
-              manualWorkoutDaySelected={manualWorkoutDaySelected}
+              manualWorkoutDaySelected={manualWorkoutDaySelected || restoredDraftKey === activeDraftId()}
               scheduledWorkoutDays={scheduledWorkoutDays}
               allUserWorkoutDays={allUserWorkoutDays}
               extraExercisesByDay={extraExercisesByDay}

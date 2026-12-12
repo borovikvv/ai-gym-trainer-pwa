@@ -91,8 +91,8 @@ export function useActiveWorkoutContext({
   // (activeSessionWorkoutDay ещё null), день берётся из черновика — иначе
   // добавленные и заменённые упражнения исчезали после перезагрузки, а
   // выполненные на них подходы молча терялись при сохранении.
-  const restoredSessionWorkoutDay = draftSessionExercises?.workoutDayId === baseActiveWorkoutDay.id
-    ? { ...activeWorkoutDayBase, exercises: draftSessionExercises.exercises }
+  const restoredSessionWorkoutDay = draftSessionExercises?.workoutDayId === activeWorkoutDayId && draftSessionExercises.exercises.length
+    ? { ...activeWorkoutDayBase, id: activeWorkoutDayId, exercises: draftSessionExercises.exercises }
     : null
   const activeWorkoutDay = activeSessionWorkoutDay ?? restoredSessionWorkoutDay ?? activeWorkoutDayBase
   const workoutDays = userWorkoutDays

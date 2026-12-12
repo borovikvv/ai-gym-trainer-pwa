@@ -64,17 +64,22 @@ workoutRoutes.post('/workout-history', async (req, res, next) => {
 workoutRoutes.post('/workout-drafts', async (req, res) => {
   assertAllowedUserId(req.body?.userId)
   const id = await saveWorkoutDraft(pool, parseOrThrow(workoutDraftSchema, req.body ?? {}))
+  if (!id) return res.status(409).json({ error: 'stale draft' })
   res.status(201).json({ ok: true, id })
 })
 
 workoutRoutes.get('/workout-drafts/active', async (req, res) => {
   const userId = assertAllowedUserId(req.query.userId)
-  const draft = await loadActiveWorkoutDraft(pool, userId)
+  const day = typeof req.query.workoutDayId === 'string' ? req.query.workoutDayId : undefined
+  const draft = await loadActiveWorkoutDraft(pool, userId, day)
+  if (draft?.closed) return res.json({ draft: null, closedAt: draft.savedAt })
   res.json({ draft })
 })
 
 workoutRoutes.delete('/workout-drafts/:id', async (req, res) => {
-  const deleted = await deleteWorkoutDraft(pool, req.params.id)
+  const deleted = typeof req.query?.closedAt === 'string'
+    ? await deleteWorkoutDraft(pool, req.params.id, req.query.closedAt)
+    : await deleteWorkoutDraft(pool, req.params.id)
   if (!deleted) return res.status(404).json({ error: 'workout draft not found' })
   res.json({ ok: true })
 })
