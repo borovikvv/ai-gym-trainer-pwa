@@ -15,14 +15,13 @@ const buildGeneratedPlannedWorkout = vi.fn()
 vi.mock('./plannedWorkoutGenerator.js', () => ({
   buildGeneratedPlannedWorkout: (...args) => buildGeneratedPlannedWorkout(...args),
 }))
-vi.mock('./services/programService.js', () => ({
-  loadUserProfile: vi.fn().mockResolvedValue({ userId: 'vyacheslav', workoutsPerWeek: 3 }),
-  loadUserWorkoutDays: vi.fn().mockResolvedValue([]),
-  loadExerciseLibrary: vi.fn().mockResolvedValue([]),
-  loadRecentHistory: vi.fn().mockResolvedValue([]),
+vi.mock('./services/programService.js', async importOriginal => ({
+  ...await importOriginal(),
+  loadCoachInputs: vi.fn().mockResolvedValue({
+    profile: { userId: 'u', workoutsPerWeek: 3 }, workoutDays: [], exerciseLibrary: [],
+    history: [], coachDecisionLogs: [], volumeLandmarkOverrides: {}, latestAppliedAddDeloadAt: null,
+  }),
   loadPullUpEligibility: vi.fn().mockResolvedValue({ hasPullUpBaseline: false, assistedGraduated: false }),
-  // Issue #444: генератор читает назначение разгрузки агентом.
-  loadLatestAppliedAddDeload: vi.fn().mockResolvedValue(null),
 }))
 vi.mock('./coachState.js', () => ({ computeCoachState: vi.fn().mockReturnValue({}) }))
 vi.mock('./coachMemory.js', () => ({ computeCoachMemory: vi.fn().mockReturnValue({}) }))
@@ -33,7 +32,7 @@ vi.mock('./weeklyVolumeTargets.js', () => ({
 }))
 
 const { createGeneratedPlannedWorkoutForDate, regeneratePlannedWorkout } = await import('./services/plannedWorkoutService.js')
-const { loadPullUpEligibility, loadRecentHistory } = await import('./services/programService.js')
+const { loadPullUpEligibility, loadCoachInputs } = await import('./services/programService.js')
 const { computeCoachState } = await import('./coachState.js')
 const { computeCoachMemory } = await import('./coachMemory.js')
 const { loadWeeklyVolumeStatus } = await import('./weeklyVolumeTargets.js')
@@ -210,7 +209,7 @@ describe('issue #219: контекст ротации не обрезается 
       exercises: [{ exerciseId: 'squat' }],
     }))
     const pullUpEligibility = { hasPullUpBaseline: true, assistedGraduated: true }
-    loadRecentHistory.mockResolvedValueOnce(history)
+    loadCoachInputs.mockResolvedValueOnce({ profile: { userId }, workoutDays: [], exerciseLibrary: [], history })
     loadPullUpEligibility.mockResolvedValueOnce(pullUpEligibility)
 
     await generate(client, { userId, scheduledDate, plannedWorkoutId: 'planned-1' })
