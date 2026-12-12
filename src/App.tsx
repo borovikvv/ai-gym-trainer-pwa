@@ -692,6 +692,9 @@ function App() {
             onReplaceNextExercise={replaceNextExerciseInCurrentWorkout}
             onReplacePreviewExercise={replacePreviewExercise}
             onSkipPreviewExercise={skipPreviewExercise}
+            onRestoreSkipped={Object.values(previewPainOverrides).includes('skip')
+              ? () => setPreviewPainOverrides({})
+              : undefined}
             onAcceptCoachDecision={acceptCoachDecision}
             onGoToNextExercise={goToNextExercise}
             onUpdateExercisePain={updateExercisePain}

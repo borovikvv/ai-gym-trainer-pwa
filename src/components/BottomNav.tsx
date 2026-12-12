@@ -18,7 +18,7 @@ export function BottomNav({ screen, onNavigate: navigate, onStartWorkout }: Bott
         </svg>
         <span>Тренер</span>
       </button>
-      <button onClick={onStartWorkout}>
+      <button data-testid="nav-gym" onClick={onStartWorkout}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M14.4 14.4 9.6 9.6M18.657 21.485l2.828-2.828M3.515 5.343 6.343 2.515M21.485 18.657 18.657 21.485M2.515 6.343 5.343 3.515M6.343 2.515 21.485 17.657M17.657 6.343 6.343 17.657" />
         </svg>

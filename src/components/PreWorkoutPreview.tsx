@@ -33,6 +33,8 @@ type PreWorkoutPreviewProps = {
   onReadinessCheckInChange: (patch: Partial<ReadinessCheckIn>) => void
   onBack: () => void
   onBegin: () => void
+  onRestoreSkipped?: () => void
+  onOpenCalendar: () => void
   estimateWorkoutMinutes: (day: WorkoutDay) => number
   formatWeight: (weight: number) => string
   /** Issue #176: карточка веса тела, если с последнего замера прошла неделя. */
@@ -51,6 +53,8 @@ export function PreWorkoutPreview({
   onReadinessCheckInChange,
   onBack,
   onBegin,
+  onRestoreSkipped,
+  onOpenCalendar,
   estimateWorkoutMinutes,
   formatWeight,
   bodyWeightCard,
@@ -58,6 +62,7 @@ export function PreWorkoutPreview({
   onReplacePreviewExercise,
   onSkipPreviewExercise,
 }: PreWorkoutPreviewProps) {
+  const empty = workoutDay.exercises.length === 0
   const painAreas = readinessCheckIn.painAreas
   const soreMuscleGroups = readinessCheckIn.soreMuscleGroups ?? []
   const togglePainArea = (area: string) => {
@@ -98,14 +103,14 @@ export function PreWorkoutPreview({
           <div className="kicker">Перед тренировкой</div>
           <div className="title">План на сегодня</div>
         </div>
-        <span className="badge">~{estimateWorkoutMinutes(workoutDay)} мин</span>
+        {!empty && <span className="badge">~{estimateWorkoutMinutes(workoutDay)} мин</span>}
       </div>
 
       <div className="coach preworkout-hero">
         <div className="label">Сегодня</div>
         <h1>
           <InfoHint hint={humanDescription} />
-          {formatDayMonth(workoutDay.label)}: {workoutDay.exercises.length} упражнений, ~{estimateWorkoutMinutes(workoutDay)} минут.
+          {formatDayMonth(workoutDay.label)}{!empty && `: ${workoutDay.exercises.length} упражнений, ~${estimateWorkoutMinutes(workoutDay)} минут.`}
         </h1>
       </div>
 
@@ -268,7 +273,22 @@ export function PreWorkoutPreview({
         </div>
       </div>
 
-      <button className="primary" aria-label="Начать тренировку" onClick={onBegin}>Начать тренировку</button>
+      {empty && (
+        <div className="card top-gap">
+          <p role="status">{onRestoreSkipped
+            ? 'Все упражнения пропущены. Можно пересмотреть выбор или выбрать другой день.'
+            : 'На этот день нет упражнений. Выбери другую тренировку в календаре.'}</p>
+          {onRestoreSkipped && (
+            <button type="button" className="secondary" data-testid="restore-skipped" onClick={onRestoreSkipped}>
+              Отменить пропуски
+            </button>
+          )}
+          <button type="button" className="secondary" data-testid="empty-plan-calendar" onClick={onOpenCalendar}>
+            Открыть календарь
+          </button>
+        </div>
+      )}
+      <button className="primary" aria-label="Начать тренировку" disabled={empty} onClick={onBegin}>Начать тренировку</button>
     </section>
   )
 }

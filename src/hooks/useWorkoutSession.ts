@@ -87,8 +87,8 @@ type LocalNextSetRecommendation = {
 }
 
 type UseWorkoutSetActionsOptions = {
-  activeExercise: ExercisePlan
-  activeLog: ExerciseLog
+  activeExercise: ExercisePlan | undefined
+  activeLog: ExerciseLog | undefined
   activeSetIndex: number
   logs: Record<string, ExerciseLog>
   setLogs: Dispatch<SetStateAction<Record<string, ExerciseLog>>>
@@ -132,10 +132,10 @@ export function useWorkoutSetActions({
 }: UseWorkoutSetActionsOptions) {
   // Issue #134: следим за актуальным упражнением, чтобы поздний ответ
   // сервера по предыдущему упражнению не затирал подсказку нового.
-  const activeExerciseIdRef = useRef(activeExercise.id)
+  const activeExerciseIdRef = useRef(activeExercise?.id)
   useEffect(() => {
-    activeExerciseIdRef.current = activeExercise.id
-  }, [activeExercise.id])
+    activeExerciseIdRef.current = activeExercise?.id
+  }, [activeExercise?.id])
 
   const createExerciseLog = (exercise: ExercisePlan): ExerciseLog => ({
     exerciseId: exercise.id,
@@ -145,6 +145,7 @@ export function useWorkoutSetActions({
   })
 
   function updateSet(setIndex: number, patch: Partial<SetDraft>) {
+    if (!activeExercise) return
     setLogs((current) => {
       const existing = current[activeExercise.id] ?? createExerciseLog(activeExercise)
       const sets = existing.sets.map((set, index) => (index === setIndex ? { ...set, ...patch } : set))
@@ -171,6 +172,7 @@ export function useWorkoutSetActions({
   }
 
   function addSet() {
+    if (!activeExercise) return
     setLogs((current) => {
       const existing = current[activeExercise.id] ?? createExerciseLog(activeExercise)
       const lastSet = existing.sets[existing.sets.length - 1]
@@ -191,6 +193,7 @@ export function useWorkoutSetActions({
   }
 
   function removeSet(setIndex: number) {
+    if (!activeExercise) return
     const existing = logs[activeExercise.id] ?? createExerciseLog(activeExercise)
     if (existing.sets.length <= 1) return
     setLogs((current) => {
@@ -205,6 +208,7 @@ export function useWorkoutSetActions({
   }
 
   function markSetDone(setIndex: number, patch?: Partial<SetDraft>) {
+    if (!activeExercise) return
     const targetExerciseId = activeExercise.id
     const existing = logs[activeExercise.id] ?? createExerciseLog(activeExercise)
     const set = existing.sets[setIndex]
@@ -287,6 +291,7 @@ export function useWorkoutSetActions({
   // («начало текущего − конец предыдущего»). Идемпотентна: если startedAt уже
   // стоит, лог и черновик не трогаем.
   function markSetStarted(setIndex: number) {
+    if (!activeExercise) return
     setLogs((current) => {
       const existing = current[activeExercise.id] ?? createExerciseLog(activeExercise)
       const target = existing.sets[setIndex]
@@ -299,6 +304,7 @@ export function useWorkoutSetActions({
   }
 
   function adjustWeight(delta: number) {
+    if (!activeExercise) return
     setLogs((current) => {
       const existing = current[activeExercise.id] ?? createExerciseLog(activeExercise)
       const sets = existing.sets.map((set) =>
@@ -315,7 +321,7 @@ export function useWorkoutSetActions({
   }
 
   function copyPrevious() {
-    const previousCurrentWorkoutSet = activeSetIndex > 0
+    const previousCurrentWorkoutSet = activeLog && activeSetIndex > 0
       ? [...activeLog.sets.slice(0, activeSetIndex)].reverse().find((set) => set.completed)
       : null
     if (!previousCurrentWorkoutSet || activeSetIndex < 0) {
@@ -338,6 +344,7 @@ export function useWorkoutSetActions({
   function updateExercisePain(
     painData: Partial<Pick<ExerciseLog, 'pain' | 'painLocation' | 'painIntensity' | 'redFlags'>>,
   ) {
+    if (!activeExercise) return
     setLogs((current) => {
       const existing = current[activeExercise.id] ?? createExerciseLog(activeExercise)
       const nextLogs = { ...current, [activeExercise.id]: { ...existing, ...painData } }
@@ -447,20 +454,23 @@ export function useWorkoutNavigation({
     // empty draft so it stops silently matching on every "Зал" tap.
     const stored = loadActiveWorkoutDraft(activeUserId, day.id)
     const isMatchingDraft = day.id === activeWorkoutDay.id && (hasActiveDraft || !!stored)
-    if (stored && Object.values(stored.logs).some(log => log.sets.some(set => set.completed))) {
+    const resumeExercises = stored?.exercises ?? day.exercises
+    const hasProgress = stored && Object.values(stored.logs).some(log => log.sets.some(set => set.completed))
+    if (hasProgress && resumeExercises.length > 0) {
       setActiveWorkoutDayId(day.id)
-      setActiveSessionWorkoutDay(stored.exercises?.length ? { ...day, exercises: stored.exercises } : day)
+      setActiveSessionWorkoutDay({ ...day, exercises: resumeExercises })
       setActiveExerciseIndex(stored.activeExerciseIndex)
       setLogs(stored.logs)
       navigate('session')
       return
     }
-    if (isMatchingDraft) clearActiveWorkoutDraft()
+    if (isMatchingDraft && !hasProgress) clearActiveWorkoutDraft()
     selectWorkoutDay(day, false)
     navigate('preview')
   }
 
   function beginPreparedWorkout() {
+    if (!previewWorkoutDay.exercises.length) return
     // Фаза 3.2: разрешение на уведомления «отдых окончен» запрашивается один
     // раз, из жеста пользователя (кнопка «Начать тренировку»).
     requestNotificationPermissionOnce()

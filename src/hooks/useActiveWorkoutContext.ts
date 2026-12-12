@@ -109,16 +109,18 @@ export function useActiveWorkoutContext({
   )
 
   const activeUser = users.find((user) => user.id === activeUserId) ?? users[0] ?? fallbackProgramData.users[0]
-  const activeExercise = activeWorkoutDay.exercises[activeExerciseIndex] ?? activeWorkoutDay.exercises[0]
+  const activeExercise = activeWorkoutDay.exercises.length
+    ? activeWorkoutDay.exercises[activeExerciseIndex] ?? activeWorkoutDay.exercises[0]
+    : undefined
 
   const createExerciseLog = useCallback((exercise: ExercisePlan): ExerciseLog => ({
     exerciseId: exercise.id,
     pain: false,
     sets: createSets(exercise, plannedWeight(exercise, nextTargets)),
   }), [nextTargets])
-  const activeLog = logs[activeExercise.id] ?? createExerciseLog(activeExercise)
-  const activeSetIndex = activeLog.sets.findIndex((set) => !set.completed)
-  const allSetsCompleted = activeSetIndex === -1
+  const activeLog = activeExercise ? logs[activeExercise.id] ?? createExerciseLog(activeExercise) : undefined
+  const activeSetIndex = activeLog?.sets.findIndex((set) => !set.completed) ?? -1
+  const allSetsCompleted = !!activeLog && activeSetIndex === -1
   const nextExercise = activeWorkoutDay.exercises[activeExerciseIndex + 1]
   const nextPlannedWorkout = nextActionablePlannedWorkout(plannedWorkouts, userHistory)
   const progressDashboard = useMemo(
@@ -126,13 +128,13 @@ export function useActiveWorkoutContext({
     [userHistory, workoutDays, activeProfile?.weightKg, activeProfile?.age],
   )
 
-  const previousExerciseHistory = userHistory
+  const previousExerciseHistory = activeExercise && userHistory
     .flatMap((workout) => workout.exercises)
     .find((exercise) => getCanonicalExerciseId(exercise) === getCanonicalExerciseId(activeExercise))
   const previousCompletedSets = previousExerciseHistory?.sets.filter((set) => set.completed) ?? []
-  const previousSetsSummary = previousCompletedSets.length > 0
+  const previousSetsSummary = activeExercise && previousCompletedSets.length > 0
     ? previousCompletedSets.map((set) => formatSetSummary(set, activeExercise)).join(' / ')
-    : activeExercise.previous || 'нет данных'
+    : activeExercise?.previous || 'нет данных'
 
   const progressionSummary = useMemo(
     () =>
