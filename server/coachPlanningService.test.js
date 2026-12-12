@@ -65,6 +65,27 @@ describe('coach planning service', () => {
     ])
   })
 
+  it('counts each pain session once, including after commit (#494)', async () => {
+    const current = {
+      id: 'now', userId: 'vyacheslav', workoutDayId: 'day-a', completedAt: new Date().toISOString(),
+      exercises: [{ exerciseId: 'bench-press', exerciseName: 'Жим лёжа', pain: true,
+        sets: [{ weight: 50, reps: 6, rpe: 8, completed: true }] }],
+    }
+    const previous = { ...current, id: 'prior', completedAt: new Date(Date.now() - 86400000).toISOString() }
+    const plan = async rows => {
+      loadRecentHistory.mockResolvedValueOnce(rows)
+      const client = { query: vi.fn().mockResolvedValue({ rows: [], rowCount: 0 }) }
+      const result = await planAndApplyNextWorkout(client, current)
+      const log = client.query.mock.calls.find(([, params]) => params?.[2] === 'coach_decision_log')
+      const state = JSON.parse(log[1][4]).inputs.coachState
+      return { count: state.actualWorkoutsLast7Days, deload: state.mesocycle.isDeload, changes: result.changes }
+    }
+    const once = await plan([])
+    expect(once).toMatchObject({ count: 1, deload: false })
+    expect(await plan([current])).toEqual(once)
+    expect(await plan([current, previous, previous])).toMatchObject({ count: 2, deload: true })
+  })
+
   it('stores a coach decision log when applying a post-workout plan', async () => {
     const client = { query: vi.fn().mockResolvedValue({ rows: [], rowCount: 0 }) }
     await planAndApplyNextWorkout(client, {
