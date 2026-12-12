@@ -1,4 +1,5 @@
 // Issue #67 (#36 decomposition): all `any` replaced with concrete types.
+import pg from 'pg'
 import { nonFatal, type DbClient } from '../dbClient.js'
 import { computeCoachState } from '../coachState.js'
 import { computeCoachMemory } from '../coachMemory.js'
@@ -86,6 +87,7 @@ interface RegeneratePlannedWorkoutParams {
   scheduledDate: string
   // Issue #139: включить LLM-уточнение предписаний для этой тренировки.
   refineWithLlm?: boolean
+  expected?: { version: string; draft_versions: string[] }
 }
 
 interface ReplacePlannedTrainingRangeParams {
@@ -340,7 +342,10 @@ export async function cascadeRegenerateFutureWorkouts(
   { userId, horizonDays = 14, limit = Number.POSITIVE_INFINITY }: { userId: string; horizonDays?: number; limit?: number },
 ): Promise<number> {
   const future = await client.query(
-    `select id, scheduled_date, source from public.planned_workouts
+    `select id, scheduled_date, source, xmin::text as version,
+            array(select d.xmin::text from public.workout_drafts d
+                  where d.user_id = $1 and d.workout_day_id = pw.id order by d.id) as draft_versions
+     from public.planned_workouts pw
      where user_id = $1
        and status in ('planned', 'generated', 'moved')
        and scheduled_date >= current_date
@@ -353,18 +358,26 @@ export async function cascadeRegenerateFutureWorkouts(
   // тренировки — она следующая для пользователя. Остальные остаются
   // детерминированными, чтобы не делать N синхронных LLM-вызовов после save.
   let llmSlotUsed = false
-  const targets = (future.rows as Array<{ id: unknown; scheduled_date: unknown }>)
+  const targets = (future.rows as Array<{ id: unknown; scheduled_date: unknown; version: string; draft_versions: string[] }>)
     .slice(0, Math.max(0, limit))
   for (const row of targets) {
     const scheduledDate = dateToDateOnly(row.scheduled_date as Date)
     const refineWithLlm = !llmSlotUsed
     llmSlotUsed = true
+    // Внешняя транзакция должна пережить ошибку даже на этапе чтения данных.
+    const nested = !(client instanceof pg.Pool)
+    if (nested) await client.query('savepoint regenerate_day')
     try {
-      // Последовательно по датам: каждая перегенерация читает предыдущие
-      // через loadPreviousGeneratedWorkoutContext и видит свежие изменения.
-      await regeneratePlannedWorkout(client, { plannedWorkoutId: String(row.id), userId, scheduledDate, refineWithLlm })
-      regenerated += 1
+      const changed = await regeneratePlannedWorkout(client, {
+        plannedWorkoutId: String(row.id), userId, scheduledDate, refineWithLlm, expected: row,
+      })
+      if (nested) await client.query('release savepoint regenerate_day')
+      if (changed) regenerated += 1
     } catch (err) {
+      if (nested) {
+        await client.query('rollback to savepoint regenerate_day')
+        await client.query('release savepoint regenerate_day')
+      }
       // Неудача одной тренировки не должна валить каскад целиком.
       console.error(`cascadeRegenerate ${String(row.id)} (non-fatal):`, err instanceof Error ? err.message : err)
     }
@@ -372,7 +385,7 @@ export async function cascadeRegenerateFutureWorkouts(
   return regenerated
 }
 
-export async function regeneratePlannedWorkout(client: DbClient, { plannedWorkoutId, userId, scheduledDate, refineWithLlm = false }: RegeneratePlannedWorkoutParams): Promise<void> {
+export async function regeneratePlannedWorkout(client: DbClient, { plannedWorkoutId, userId, scheduledDate, refineWithLlm = false, expected }: RegeneratePlannedWorkoutParams): Promise<boolean> {
   const [profile, workoutDays, exerciseLibrary, history, latestAppliedAddDeloadAt, pullUpEligibility] = await Promise.all([
     loadUserProfile(client, userId),
     loadUserWorkoutDays(client, userId),
@@ -404,11 +417,62 @@ export async function regeneratePlannedWorkout(client: DbClient, { plannedWorkou
     refineWithLlm,
     weeklyVolume,
   })
-  await client.query('delete from public.planned_workout_exercises where planned_workout_id = $1', [plannedWorkoutId])
-  // Issue #302: черновик хранит состав по workout_day_id, который переживает пересборку —
-  // без чистки он протухает и перекрывает свежий план на вкладке «План».
-  await client.query('delete from public.workout_drafts where workout_day_id = $1 and user_id = $2', [plannedWorkoutId, userId])
-  await updateGeneratedPlannedWorkout(client, { id: plannedWorkoutId, generated })
+  if (!generated.exercises?.length) throw new Error('Empty generated workout')
+
+  // Фоновый вызов получает pool. Занимаем соединение только после генерации.
+  const replace = async (tx: DbClient) => {
+    const key = [plannedWorkoutId, userId]
+    if (expected) {
+      // Повторная проверка после ожидания блокировки. Другая пересборка,
+      // завершение, перенос или новый ввод пользователя отменяют старый расчёт.
+      const day = await tx.query(
+        `select id from public.planned_workouts
+         where id = $1 and user_id = $2 and scheduled_date = $3::date
+           and status in ('planned','generated','moved') and xmin::text = $4 for update`,
+        [...key, scheduledDate, expected.version],
+      )
+      if (!day.rowCount) return false
+      const drafts = await tx.query(
+        `select id, xmin::text as version, payload from public.workout_drafts
+         where workout_day_id = $1 and user_id = $2 order by id for update`, key,
+      )
+      if (drafts.rows.length !== expected.draft_versions.length || drafts.rows.some((draft, index) =>
+        draft.version !== expected.draft_versions[index] || hasDraftProgress(draft.payload),
+      )) return false
+      // Только проверенные строки: новый черновик между SELECT и DELETE не затрагиваем.
+      if (drafts.rows.length) await tx.query(
+        'delete from public.workout_drafts where workout_day_id = $1 and user_id = $2 and id = any($3)',
+        [...key, drafts.rows.map(d => d.id)],
+      )
+    } else {
+      // Явная пересборка в транзакции вызывающего (#302).
+      await tx.query('delete from public.workout_drafts where workout_day_id = $1 and user_id = $2', key)
+    }
+    await tx.query('delete from public.planned_workout_exercises where planned_workout_id = $1', [plannedWorkoutId])
+    await updateGeneratedPlannedWorkout(tx, { id: plannedWorkoutId, generated })
+    return true
+  }
+  if (!(client instanceof pg.Pool)) return replace(client)
+  const tx = await client.connect()
+  try {
+    await tx.query('begin')
+    const changed = await replace(tx)
+    await tx.query('commit')
+    return changed
+  } catch (error) {
+    await tx.query('rollback')
+    throw error
+  } finally {
+    tx.release()
+  }
+}
+
+function hasDraftProgress(payload: unknown) {
+  type Log = { pain?: boolean; sets?: { completed?: boolean; startedAt?: string; reps?: number }[] }
+  const logs = (payload as { logs?: Record<string, Log> } | null)?.logs
+  return Object.values(logs ?? {}).some(log =>
+    log.pain || log.sets?.some(set => set.completed || set.startedAt || Number(set.reps) > 0),
+  )
 }
 
 async function insertGeneratedPlannedWorkout(client: DbClient, { id, userId, generated, source }: { id: string; userId: string; generated: GeneratedWorkoutShape; source: string }): Promise<void> {

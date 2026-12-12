@@ -139,7 +139,7 @@ describe('issue #219: контекст ротации не обрезается 
       goal: '',
       coachReason: '',
       readinessSnapshot: {},
-      exercises: [],
+      exercises: [{ exerciseId: 'squat' }],
     }))
   })
 
@@ -207,7 +207,7 @@ describe('issue #219: контекст ротации не обрезается 
     const history = Array.from({ length: 16 }, (_, index) => ({
       id: `session-${index}`,
       completedAt: shiftDate(scheduledDate, -index - 1),
-      exercises: [],
+      exercises: [{ exerciseId: 'squat' }],
     }))
     const pullUpEligibility = { hasPullUpBaseline: true, assistedGraduated: true }
     loadRecentHistory.mockResolvedValueOnce(history)
