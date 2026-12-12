@@ -1,5 +1,6 @@
+import { createInitialLogs, useWorkoutNavigation } from './useWorkoutSession'
 import { renderHook } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ExercisePlan, WorkoutDay, WorkoutHistoryEntry } from '../../shared/types'
 import { fallbackProgramData } from '../data/programApi'
 import { createWorkoutHistoryEntry } from '../domain/workoutHistory'
@@ -136,5 +137,39 @@ describe('useActiveWorkoutContext — предпросмотр прогресс�
     const { result } = renderContext({ history, logs })
 
     expect(result.current.progressionSummary[0].type).toBe('hold')
+  })
+})
+
+describe('вес при переходе к упражнению (#492)', () => {
+  it.each([
+    ['manual', 50], ['coach', 50], ['manual', 0], ['coach', 0],
+  ] as const)('%s, назначено %i кг', (mode, targetWeight) => {
+    const exercises = [planned, makeExercise('row', 'Тяга')].map(e => ({ ...e, targetWeight }))
+    const day = { ...workoutDay, exercises }
+    const logs = createInitialLogs(day, { [planned.id]: 60 })
+    const entry = createWorkoutHistoryEntry({
+      userId, workoutDayId: day.id, workoutDayName: day.name, exercises,
+      completedAt: new Date().toISOString(),
+      logs: Object.fromEntries(exercises.map(e => [e.id, {
+        exerciseId: e.id, pain: false, sets: [{ weight: 60, reps: 8, rpe: 8, completed: true }],
+      }])),
+    })
+    const ctx = renderContext({ history: [entry], activeSessionWorkoutDay: day, logs }).result.current
+    expect(ctx.nextTargets.row).toBe(60)
+    const persistWorkoutDraft = vi.fn()
+    const { result } = renderHook(() => useWorkoutNavigation({
+      ...ctx, activeExerciseIndex: 0, logs, persistWorkoutDraft,
+      setActiveExerciseIndex: vi.fn(), setRestRemainingSeconds: vi.fn(),
+      setCoachNextSetHint: vi.fn(), setExerciseGuideOpen: vi.fn(), setLogs: vi.fn(), notify: vi.fn(),
+    } as unknown as Parameters<typeof useWorkoutNavigation>[0]))
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    try {
+      if (mode === 'manual') result.current.goToNextExercise()
+      else result.current.acceptCoachDecision({ action: 'next_exercise', reason: '', reps: 8, weight: 60, restSeconds: 30 })
+      expect(logs[planned.id].sets[0].weight).toBe(targetWeight)
+      expect(persistWorkoutDraft.mock.calls[0][0].row.sets[0].weight).toBe(targetWeight)
+    } finally {
+      scroll.mockRestore()
+    }
   })
 })

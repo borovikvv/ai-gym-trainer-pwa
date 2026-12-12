@@ -11,7 +11,7 @@ import { nextActionablePlannedWorkout, visibleActionablePlannedWorkouts } from '
 import { getCanonicalExerciseId } from '../domain/exerciseIdentity'
 import { isTimedExercise } from '../domain/exerciseMetrics'
 import { createDefaultQuestionnaire } from './useQuestionnaire'
-import { createSets } from './useWorkoutSession'
+import { createSets, plannedWeight } from './useWorkoutSession'
 import { formatWeight } from '../lib/format'
 
 function formatSetSummary(set: WorkoutSetInput, exercise?: Pick<ExercisePlan, 'id' | 'name' | 'muscleGroup'>) {
@@ -114,7 +114,7 @@ export function useActiveWorkoutContext({
   const createExerciseLog = useCallback((exercise: ExercisePlan): ExerciseLog => ({
     exerciseId: exercise.id,
     pain: false,
-    sets: createSets(exercise, nextTargets[exercise.id] ?? exercise.targetWeight),
+    sets: createSets(exercise, plannedWeight(exercise, nextTargets)),
   }), [nextTargets])
   const activeLog = logs[activeExercise.id] ?? createExerciseLog(activeExercise)
   const activeSetIndex = activeLog.sets.findIndex((set) => !set.completed)
@@ -149,7 +149,7 @@ export function useActiveWorkoutContext({
         ).avgDeviation
         return calculateProgression({
           exerciseName: exercise.name,
-          currentWeight: log.sets.find((set) => set.completed)?.weight ?? nextTargets[exercise.id] ?? exercise.targetWeight,
+          currentWeight: log.sets.find((set) => set.completed)?.weight ?? log.sets[0]?.weight ?? plannedWeight(exercise, nextTargets),
           repMin: exercise.repMin,
           repMax: exercise.repMax,
           weightStep: exercise.weightStep,
