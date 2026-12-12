@@ -25,7 +25,7 @@ import { useUserSelection } from './hooks/useUserSelection'
 import { useRestTimer } from './hooks/useRestTimer'
 import { useWakeLock } from './hooks/useWakeLock'
 import { formatWeight } from './lib/format'
-import { createWorkoutHistoryEntry } from './domain/workoutHistory'
+import { createWorkoutHistoryEntry, exercisesForReview } from './domain/workoutHistory'
 import { computeSessionRepDeviation } from './domain/repExpectation'
 import { pickWeightDeviationQuestionTarget } from './domain/weightAdherence'
 import type { DeviationQuestion } from './components/WorkoutReviewScreen'
@@ -566,7 +566,7 @@ function App() {
     userId: activeUserId,
     workoutDayId: activeWorkoutDay.id,
     workoutDayName: activeWorkoutDay.name,
-    exercises: activeWorkoutDay.exercises.slice(0, Math.max(1, activeExerciseIndex + 1)),
+    exercises: exercisesForReview(activeWorkoutDay.exercises, activeExerciseIndex, logs),
     logs,
     readinessCheckIn,
     history,
