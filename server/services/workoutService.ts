@@ -154,7 +154,7 @@ export async function loadWorkoutHistory(client: DbClient, allowedUserIds: strin
     ...row,
     completed_at: (row.completed_at as Date)?.toISOString?.() ?? row.completed_at,
     total_volume: Number(row.total_volume),
-    quality_score: row.quality_score ? Number(row.quality_score) : null,
+    quality_score: row.quality_score == null ? null : Number(row.quality_score),
     workout_sets: (setsBySession.get(String(row.id)) ?? []).map(normalizeSet),
     progression_events: (progressionsBySession.get(String(row.id)) ?? []).map(normalizeProgression),
   })) as unknown as WorkoutHistoryEntry[]
