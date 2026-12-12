@@ -341,7 +341,7 @@ describe('Issue #91: training record fills 12 previously-empty fields', () => {
     })
 
     // Verify loadCoachStateForUser, loadUserProfile, loadExerciseLibrary were called
-    expect(loadCoachStateForUser).toHaveBeenCalledWith(expect.anything(), 'vyacheslav')
+    expect(loadCoachStateForUser).toHaveBeenCalledWith(expect.anything(), 'vyacheslav', expect.any(Date), expect.any(Array))
     expect(loadUserProfile).toHaveBeenCalledWith(expect.anything(), 'vyacheslav')
     expect(loadExerciseLibrary).toHaveBeenCalled()
 
@@ -874,10 +874,12 @@ describe('Issue #167: training record captures rep deviation', () => {
     // Две сессии на 60 кг по 8 повторов в первом подходе → ожидание 8.
     vi.mocked(loadRecentHistory).mockResolvedValue([
       {
+        id: 'rep-a',
         completedAt: '2026-07-01T18:00:00.000Z',
         exercises: [{ exerciseId: 'bench-press', exerciseName: 'Жим лёжа', sets: [{ weight: 60, reps: 8, rpe: 7, completed: true }] }],
       },
       {
+        id: 'rep-b',
         completedAt: '2026-07-08T18:00:00.000Z',
         exercises: [{ exerciseId: 'bench-press', exerciseName: 'Жим лёжа', sets: [{ weight: 60, reps: 8, rpe: 7, completed: true }] }],
       },
@@ -1251,4 +1253,20 @@ describe('deleteWorkoutDraft — владелец и отсутствующий 
     expect(deleteCall).toBeDefined()
     expect(deleteCall[1]).toEqual(['draft-1'])
   })
+})
+
+it('late sync compares to the last earlier workout and analyzes unique sessions (#494)', async () => {
+  const { saveTrainingRecord } = await import('./coachTrainingRecord.js')
+  const { analyzeProgress } = await import('./coachProgressAnalysis.js')
+  const { loadRecentHistory } = await import('./services/programService.js')
+  const session = (id, offset, weight) => ({
+    id, userId: 'athlete', completedAt: new Date(Date.now() + offset * 86400000).toISOString(),
+    exercises: [{ exerciseId: 'bench', nextRecommendedWeight: weight, sets: [] }],
+  })
+  const current = session('current', -1, 52.5)
+  const previous = session('prev', -2, 50)
+  loadRecentHistory.mockResolvedValueOnce([session('later', 0, 60), current, session('first', -3, 70), previous, previous])
+  await runPostWorkoutCoachChain({ query: vi.fn().mockResolvedValue({ rows: [] }) }, current, null)
+  expect(saveTrainingRecord.mock.lastCall[3].changes).toMatchObject([{ type: 'weight_increase' }])
+  expect(analyzeProgress.mock.lastCall[0].history.map(s => s.id)).toEqual(['current', 'prev', 'first'])
 })
