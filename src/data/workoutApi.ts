@@ -62,8 +62,10 @@ export async function saveWorkoutEntryToApi(entry: WorkoutHistoryEntry): Promise
     const body = await response.text()
     throw new WorkoutSaveError(response.status, body)
   }
-  const body = (await response.json()) as { coachPlan?: CoachPlanResponse | null; debrief?: WorkoutDebrief | null }
-  return { coachPlan: body.coachPlan ?? null, debrief: body.debrief ?? null }
+  // Успешный статус уже подтверждает запись. Потеря тела с итогом
+  // не должна поставить подтверждённую тренировку в очередь повторно.
+  const body = await response.json().catch(() => null) as Partial<WorkoutSaveResponse> | null
+  return { coachPlan: body?.coachPlan ?? null, debrief: body?.debrief ?? null }
 }
 
 export async function saveWorkoutDraftToApi(draft: WorkoutDraftPayload): Promise<void> {

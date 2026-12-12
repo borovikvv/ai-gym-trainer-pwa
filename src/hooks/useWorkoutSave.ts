@@ -43,6 +43,16 @@ type UseWorkoutSaveOptions = {
   notify: (message: string) => void
 }
 
+// #500. Только чтение после подтверждённой записи. У каждого ресурса
+// одна независимая повторная попытка, затем остаются локальные данные.
+async function refreshAfterSave<T>(read: () => Promise<T>): Promise<T | null> {
+  try {
+    return await read()
+  } catch {
+    return read().catch(() => null)
+  }
+}
+
 export function useWorkoutSave({
   activeUserId,
   activeWorkoutDay,
@@ -108,6 +118,7 @@ export function useWorkoutSave({
         try {
           const result = await saveWorkoutEntryToApi(baseEntry)
           saved = true
+          if (result?.debrief) baseEntry.debrief = result.debrief
           summary = result?.debrief?.summary
         } catch (error) {
           if (error instanceof WorkoutSaveError && error.status >= 400 && error.status < 500 && error.status !== 401) {
@@ -124,15 +135,20 @@ export function useWorkoutSave({
           notify('Сохранено локально. Отправим в базу при появлении интернета.')
         }
         if (saved) {
-          // После подтверждения POST сбой чтения не должен повторять запись.
-          const remote = await loadWorkoutHistoryFromApi().catch(() => null)
-          publishHistory(remote?.some(item => item.id === baseEntry.id) ? remote : nextHistory)
           clearActiveWorkoutDraft()
-          try {
-            setPlannedWorkouts(await loadPlannedWorkoutsFromApi(activeUserId))
-          } catch { /* обновится при следующей загрузке */ }
-          await reloadProgramDataForUser(activeUserId).catch(() => undefined)
-          notify(summary ? `Тренировка сохранена. ${summary}` : 'Тренировка сохранена в базе')
+          publishHistory()
+          const [remote, calendar, program] = await Promise.all([
+            refreshAfterSave(loadWorkoutHistoryFromApi),
+            refreshAfterSave(() => loadPlannedWorkoutsFromApi(activeUserId)),
+            refreshAfterSave(() => reloadProgramDataForUser(activeUserId)),
+          ])
+          const upToDate = remote?.some(item => item.id === baseEntry.id)
+          if (remote && upToDate) publishHistory(remote)
+          if (calendar) setPlannedWorkouts(calendar)
+          const confirmation = summary ? `Тренировка сохранена. ${summary}` : 'Тренировка сохранена в базе'
+          notify(!upToDate || !calendar || program === null
+            ? 'Тренировка сохранена. Часть данных обновится при следующей загрузке.'
+            : confirmation)
         }
       } else {
         publishHistory()
