@@ -225,10 +225,14 @@ export function clampRefinedPlannedExercises(
         : base.progressionFloor === true
           ? base.targetWeight
           : easierOf(base.targetWeight, workingFloor, direction)
-      const hardestAllowed = harderWeight(base.targetWeight, maxJumpSteps * step, direction)
+      const hardestAllowed = options.isDeload
+        ? base.targetWeight
+        : harderWeight(base.targetWeight, maxJumpSteps * step, direction)
       const lower = Math.min(easiestAllowed, hardestAllowed)
       const upper = Math.max(easiestAllowed, hardestAllowed)
-      targetWeight = roundToStep(clampNumber(Number(proposal.targetWeight), lower, upper), step)
+      const rounded = roundToStep(clampNumber(Number(proposal.targetWeight), lower, upper), step)
+      // План разгрузки может не быть кратен шагу. Округление не должно отменять снижение.
+      targetWeight = options.isDeload ? clampNumber(rounded, lower, upper) : rounded
     }
 
     // Подходы: ±1 от baseline.
@@ -317,7 +321,7 @@ function buildPrompt(input: RefinePlannedWorkoutInput): string {
     ? `${c.mesocyclePhase}${c.weekInCycle && c.cycleLength ? ` (неделя ${c.weekInCycle}/${c.cycleLength})` : ''}`
     : 'нет данных'
   const deloadHint = input.options.isDeload
-    ? 'Сейчас разгрузочная неделя — объём и интенсивность снижены намеренно, не повышай вес.'
+    ? 'Сейчас разгрузочная неделя — не повышай рабочий вес и не уменьшай противовес.'
     : ''
   const exercises = input.baseline
     .map((e) => {

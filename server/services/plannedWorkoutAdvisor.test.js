@@ -392,3 +392,26 @@ describe('Issue #173: clampRefinedPlannedExercises for assisted exercises', () =
     expect(exercises[0].targetWeight).toBe(20)
   })
 })
+
+describe('границы нагрузки после округления (#498)', () => {
+  it.each([
+    ['load', 40, 50, true, 40],
+    ['assistance', 40, 30, true, 40],
+    ['load', 40, 37.5, true, 37.5],
+    ['assistance', 40, 42.5, true, 42.5],
+    ['load', 40, 10, true, 35],
+    ['assistance', 40, 80, true, 45],
+    ['load', 39, 50, true, 39],
+    ['assistance', 41, 30, true, 41],
+    ['load', 0, 10, true, 0],
+    ['load', 40, 50, false, 42.5],
+    ['assistance', 40, 30, false, 37.5],
+  ])('%s, план %d, предложение %d, разгрузка %s → %d', (weightDirection, targetWeight, offered, isDeload, expected) => {
+    const { exercises } = clampRefinedPlannedExercises(
+      [{ ...bench, weightDirection, targetWeight, currentWorkingWeight: targetWeight }],
+      [{ exerciseId: bench.exerciseId, targetWeight: offered }],
+      { isDeload, maxWeightJumpSteps: 1 },
+    )
+    expect(exercises[0].targetWeight).toBe(expected)
+  })
+})
