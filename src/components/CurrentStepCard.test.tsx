@@ -212,3 +212,14 @@ describe('CurrentStepCard', () => {
     expect(screen.queryByRole('button', { name: /удалить подход/i })).not.toBeInTheDocument()
   })
 })
+
+it.each([true, false])('не завершает пустой подход после выбора RIR (на время %s)', async timedExercise => {
+  const user = userEvent.setup()
+  const props = baseProps({ timedExercise, activeLog: { ...activeLog, sets: activeLog.sets.map(s => ({ ...s, reps: 0 })) } })
+  render(<CurrentStepCard {...props} />)
+  await user.click(screen.getByRole('button', { name: /тяж.*2/i }))
+  const done = screen.getByRole('button', { name: /подход 2 выполнен/i })
+  expect(done).toBeDisabled()
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(props.markSetDone).not.toHaveBeenCalled()
+})

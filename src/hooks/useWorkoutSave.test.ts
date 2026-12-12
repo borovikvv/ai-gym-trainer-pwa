@@ -188,3 +188,62 @@ describe('useWorkoutSave — issue #465: 4xx не уходит в очередь
     expect(notify).toHaveBeenCalledWith('Сохранено локально. Отправим в базу при появлении интернета.')
   })
 })
+
+describe('исправление отклонённой тренировки (#491)', () => {
+  const set = { weight: 50, reps: 8, rpe: 8, completed: true }
+  const logs = (reps: number) => ({
+    squat: { exerciseId: 'squat', pain: false, sets: [set, { ...set, reps }, { ...set, reps: 0, completed: false }] },
+  })
+
+  it('проверяет завершённые подходы из старого черновика до отправки', async () => {
+    workoutApi.configured = true
+    const options = makeOptions({ logs: logs(0) })
+    const { result } = renderHook(() => useWorkoutSave(options))
+    await act(() => result.current.saveWorkoutAndExit())
+    expect(workoutApi.saveWorkoutEntryToApi).not.toHaveBeenCalled()
+    expect(options.setHistory).not.toHaveBeenCalled()
+    expect(options.clearActiveWorkoutDraft).not.toHaveBeenCalled()
+    expect(options.notify).toHaveBeenCalled()
+  })
+
+  it('после HTTP 400 сохраняет итоги, ждёт исправления и записывает одну сессию', async () => {
+    workoutApi.configured = true
+    workoutApi.saveWorkoutEntryToApi.mockRejectedValueOnce(new WorkoutSaveError(400, 'bad body'))
+      .mockImplementationOnce(async entry => { workoutApi.loadWorkoutHistoryFromApi.mockResolvedValue([entry]) })
+    const options = makeOptions()
+    const { result, rerender } = renderHook((reps: number) => useWorkoutSave({ ...options, logs: logs(reps) }), { initialProps: 8 })
+    await act(() => result.current.saveWorkoutAndExit())
+    await act(() => result.current.saveWorkoutAndExit())
+    expect(workoutApi.saveWorkoutEntryToApi).toHaveBeenCalledTimes(1)
+    for (const fn of [options.setHistory, options.setLogs, options.clearActiveWorkoutDraft, options.navigate,
+      options.setReadinessCheckIn, options.setDeviationAnswer, offlineQueue.enqueueRequest]) {
+      expect(fn).not.toHaveBeenCalled()
+    }
+    expect(result.current.isSavingWorkout).toBe(false)
+    rerender(9)
+    await act(() => result.current.saveWorkoutAndExit())
+    expect(workoutApi.saveWorkoutEntryToApi).toHaveBeenCalledTimes(2)
+    expect(options.setHistory).toHaveBeenCalledWith([expect.objectContaining({
+      exercises: [expect.objectContaining({ sets: logs(9).squat.sets })],
+    })])
+    expect(options.clearActiveWorkoutDraft).toHaveBeenCalledOnce()
+    expect(options.navigate).toHaveBeenCalledWith('home', { allowReviewExit: true })
+  })
+})
+
+it('не отправляет подтверждённую сессию повторно при ошибке чтения истории', async () => {
+  workoutApi.configured = true
+  vi.stubEnv('VITE_API_BASE_URL', 'http://api.test')
+  try {
+    workoutApi.saveWorkoutEntryToApi.mockResolvedValue(null)
+    workoutApi.loadWorkoutHistoryFromApi.mockRejectedValue(new Error('offline'))
+    const options = makeOptions()
+    const { result } = renderHook(() => useWorkoutSave(options))
+    await act(() => result.current.saveWorkoutAndExit())
+    expect(options.setHistory).toHaveBeenCalledOnce()
+    expect(options.clearActiveWorkoutDraft).toHaveBeenCalledOnce()
+    expect(offlineQueue.enqueueRequest).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})

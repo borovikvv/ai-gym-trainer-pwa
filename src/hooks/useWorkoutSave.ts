@@ -5,6 +5,8 @@ import type { ReadinessCheckIn } from '../domain/readinessCheckIn'
 import { defaultReadinessCheckIn } from '../domain/readinessCheckIn'
 import {
   createWorkoutHistoryEntry,
+  exercisesForReview,
+  validReps,
   buildNextTargets,
   type ExerciseLog,
   type WorkoutHistoryEntry,
@@ -61,109 +63,111 @@ export function useWorkoutSave({
   navigate,
   notify,
 }: UseWorkoutSaveOptions) {
-        const [isSavingWorkout, setIsSavingWorkout] = useState(false)
-        const savingRef = useRef(false)
+  const [isSavingWorkout, setIsSavingWorkout] = useState(false)
+  const savingRef = useRef(false)
+  const rejected = useRef<string | null>(null)
 
-        async function saveWorkoutAndExit() {
-                if (savingRef.current) return
-                savingRef.current = true
-                setIsSavingWorkout(true)
-            const baseEntry = createWorkoutHistoryEntry({
+  async function saveWorkoutAndExit() {
+    if (savingRef.current) return
+    const exercises = exercisesForReview(activeWorkoutDay.exercises, activeExerciseIndex, logs)
+    for (const exercise of exercises) {
+      const bad = logs[exercise.id]?.sets.findIndex(set =>
+        set.completed && (!validReps(set.reps) || !(set.rpe >= 1 && set.rpe <= 10) || !(set.weight >= 0 && set.weight <= 1000)),
+      ) ?? -1
+      if (bad >= 0) {
+        setActiveExerciseIndex(activeWorkoutDay.exercises.indexOf(exercise))
+        notify(`Исправьте подход ${bad + 1} в упражнении «${exercise.name}». Проверьте вес, повторы или секунды и запас повторов.`)
+        navigate('session')
+        return
+      }
+    }
+    // Новая метка времени при повторном нажатии не считается исправлением.
+    const input = JSON.stringify([activeUserId, activeWorkoutDay.id, exercises, logs, readinessCheckIn, postWorkoutSignal])
+    if (rejected.current === input) {
+      notify('Тренировка не сохранена. Вернитесь к тренировке и исправьте данные перед повторной отправкой.')
+      return
+    }
+    const baseEntry = createWorkoutHistoryEntry({
       userId: activeUserId,
       workoutDayId: activeWorkoutDay.id,
       workoutDayName: activeWorkoutDay.name,
-      exercises: activeWorkoutDay.exercises.slice(0, Math.max(1, activeExerciseIndex + 1)),
-      logs,
-      readinessCheckIn,
-      // Issue #419: ответ атлета (либо null) — сигнал уходит в историю и на сервер.
-      postWorkoutSignal,
-      // Issue #245/#247: история уходит в previousFailureCount и в отклонение
-      // повторов; по userId её фильтрует сам createWorkoutHistoryEntry.
-      history,
+      exercises, logs, readinessCheckIn, postWorkoutSignal, history,
     })
-    const nextHistory = [baseEntry, ...history]
-    setHistory(nextHistory)
-    saveHistory(nextHistory)
-            try {
-              if (isWorkoutApiConfigured) {
-                try {
-                  const saveResult = await saveWorkoutEntryToApi(baseEntry)
-                  const remoteHistory = await loadWorkoutHistoryFromApi()
-                  setHistory(remoteHistory)
-                  saveHistory(remoteHistory)
-                  // Reload plannedWorkouts so completed workouts are filtered out.
-                  // Without this, the stale list still shows the just-completed
-                  // workout as "next" on CoachHome and Gym tab (issue #28).
-                  try {
-                    const freshPlanned = await loadPlannedWorkoutsFromApi(activeUserId)
-                    setPlannedWorkouts(freshPlanned)
-                  } catch { /* non-fatal — planned workouts will refresh on next activeUserId effect */ }
-                  await reloadProgramDataForUser(activeUserId)
-                  clearActiveWorkoutDraft()
-                  notify(saveResult?.debrief?.summary ? `Тренировка сохранена. ${saveResult.debrief.summary}` : 'Тренировка сохранена в базе')
-                } catch (err) {
-                  // Issue #465: 4xx — сервер отверг тело записи. Это не «нет
-                  // интернета»: ретраить нечего, а очередь выбросила бы запрос
-                  // после лимита попыток молча. Говорим явно и не ставим в
-                  // очередь. 401 сюда не попадает — протухшая сессия
-                  // восстановима повторным логином (см. #404).
-                  if (
-                    err instanceof WorkoutSaveError &&
-                    err.status >= 400 &&
-                    err.status < 500 &&
-                    err.status !== 401
-                  ) {
-                    notify(`Тренировка не сохранена: сервер отклонил запрос (HTTP ${err.status}). Откройте тренировку ещё раз и попробуйте сохранить заново.`)
-                  } else {
-                    // Issue #39: API failed — enqueue for background sync.
-                    // Data is already in localStorage (saveHistory above),
-                    // so it's not lost. When connectivity returns, the
-                    // queued POST will be replayed automatically.
-                    const apiBase = import.meta.env.VITE_API_BASE_URL as string | undefined
-                    if (apiBase) {
-                      const { enqueueRequest } = await import('../lib/offlineQueue')
-                      await enqueueRequest(
-                        `${apiBase}/api/workout-history`,
-                        'POST',
-                        baseEntry,
-                        apiAuthHeaders({ 'Content-Type': 'application/json' }),
-                      )
-                    }
-                    notify('Сохранено локально. Отправим в базу при появлении интернета.')
-                  }
-                }
-              } else if (isSupabaseConfigured) {
-                try {
-                  const client = await getSupabaseClient()
-                  if (!client) throw new Error('Supabase client unavailable')
-                  await saveWorkoutEntryToSupabase(client, baseEntry)
-                  clearActiveWorkoutDraft()
-                  notify('Тренировка сохранена в базе')
-                } catch {
-                  notify('Сохранено локально, но база не ответила')
-                }
-              } else {
-                clearActiveWorkoutDraft()
-                notify('Тренировка сохранена')
-              }
-              setActiveExerciseIndex(0)
-              const updatedTargets = buildNextTargets(nextHistory.filter((workout) => workout.userId === activeUserId))
-              setLogs(createInitialLogs(activeWorkoutDay, updatedTargets))
-              setReadinessCheckIn(defaultReadinessCheckIn)
-              setReadinessTouched(false)
-              // Issue #419: ответ на вопрос относился к завершённой тренировке —
-              // сбрасываем, чтобы он не прилип к следующей.
-              setDeviationAnswer('')
-              navigate('home', { allowReviewExit: true })
-            } finally {
-              savingRef.current = false
-              setIsSavingWorkout(false)
-            }
-          }
+    const nextHistory = [baseEntry, ...history.filter(item => item.id !== baseEntry.id)]
+    const publishHistory = (entries = nextHistory) => {
+      setHistory(entries)
+      saveHistory(entries)
+    }
 
-          return {
-            saveWorkoutAndExit,
-            isSavingWorkout,
-            isWorkoutStorageConfigured: isWorkoutApiConfigured || isSupabaseConfigured,
+    savingRef.current = true
+    setIsSavingWorkout(true)
+    try {
+      if (isWorkoutApiConfigured) {
+        let saved = false
+        let summary: string | undefined
+        try {
+          const result = await saveWorkoutEntryToApi(baseEntry)
+          saved = true
+          summary = result?.debrief?.summary
+        } catch (error) {
+          if (error instanceof WorkoutSaveError && error.status >= 400 && error.status < 500 && error.status !== 401) {
+            if (error.status === 400) rejected.current = input
+            notify(`Тренировка не сохранена (HTTP ${error.status}). Вернитесь к тренировке и проверьте данные.`)
+            return
           }
+          publishHistory()
+          const apiBase = import.meta.env.VITE_API_BASE_URL as string | undefined
+          if (apiBase) {
+            const { enqueueRequest } = await import('../lib/offlineQueue')
+            await enqueueRequest(`${apiBase}/api/workout-history`, 'POST', baseEntry, apiAuthHeaders({ 'Content-Type': 'application/json' }))
+          }
+          notify('Сохранено локально. Отправим в базу при появлении интернета.')
+        }
+        if (saved) {
+          // После подтверждения POST сбой чтения не должен повторять запись.
+          const remote = await loadWorkoutHistoryFromApi().catch(() => null)
+          publishHistory(remote?.some(item => item.id === baseEntry.id) ? remote : nextHistory)
+          clearActiveWorkoutDraft()
+          try {
+            setPlannedWorkouts(await loadPlannedWorkoutsFromApi(activeUserId))
+          } catch { /* обновится при следующей загрузке */ }
+          await reloadProgramDataForUser(activeUserId).catch(() => undefined)
+          notify(summary ? `Тренировка сохранена. ${summary}` : 'Тренировка сохранена в базе')
+        }
+      } else {
+        publishHistory()
+        if (isSupabaseConfigured) {
+          try {
+            const client = await getSupabaseClient()
+            if (!client) throw new Error('Supabase client unavailable')
+            await saveWorkoutEntryToSupabase(client, baseEntry)
+            clearActiveWorkoutDraft()
+            notify('Тренировка сохранена в базе')
+          } catch {
+            notify('Сохранено локально, но база не ответила')
+          }
+        } else {
+          clearActiveWorkoutDraft()
+          notify('Тренировка сохранена')
+        }
+      }
+      rejected.current = null
+      setActiveExerciseIndex(0)
+      const targets = buildNextTargets(nextHistory.filter(workout => workout.userId === activeUserId))
+      setLogs(createInitialLogs(activeWorkoutDay, targets))
+      setReadinessCheckIn(defaultReadinessCheckIn)
+      setReadinessTouched(false)
+      setDeviationAnswer('')
+      navigate('home', { allowReviewExit: true })
+    } finally {
+      savingRef.current = false
+      setIsSavingWorkout(false)
+    }
+  }
+
+  return {
+    saveWorkoutAndExit,
+    isSavingWorkout,
+    isWorkoutStorageConfigured: isWorkoutApiConfigured || isSupabaseConfigured,
+  }
 }

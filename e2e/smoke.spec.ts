@@ -15,6 +15,7 @@ test('открыть → тренировка → подход → сохран�
   await page.getByRole('button', { name: 'Начать тренировку' }).click()
   await page.getByRole('button', { name: 'Начать тренировку' }).click()
 
+  await page.getByRole('textbox', { name: 'Повторы' }).fill('8')
   await page
     .getByRole('group', { name: 'Сколько ещё сделаешь?' })
     .getByRole('button')

@@ -10,7 +10,7 @@
 import { useEffect, useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import type { ExercisePlan } from '../../shared/types'
-import type { ExerciseLog } from '../domain/workoutHistory'
+import { validReps, type ExerciseLog } from '../domain/workoutHistory'
 import type { WorkoutSetInput } from '../domain/progression'
 import { formatRestSeconds, type NextSetHint, type SetDraft } from './gymTypes'
 import { Stepper } from './ui'
@@ -80,6 +80,7 @@ export function CurrentStepCard({
   if (allSetsCompleted) return null
 
   const activeSet = activeLog.sets[activeSetIndex] as SetDraft | undefined
+  const missingReps = !validReps(activeSet?.reps ?? 0)
   const setNumber = activeSetIndex + 1
   const totalSets = activeLog.sets.length
 
@@ -88,7 +89,7 @@ export function CurrentStepCard({
   }
 
   function handleDone() {
-    if (selectedRir === null) return
+    if (selectedRir === null || missingReps) return
     // Issue #133: RPE передаётся прямо в markSetDone, чтобы попасть в тот же
     // setLogs, что и completed. Отдельный updateSet затирался staleSnapshot'ом.
     markSetDone(activeSetIndex, { rpe: selectedRir })
@@ -170,6 +171,10 @@ export function CurrentStepCard({
         />
       </div>
 
+      {missingReps && selectedRir !== null && (
+        <p role="alert">{timedExercise ? 'Введите длительность в секундах' : 'Введите число повторов'} от 1 до 1000</p>
+      )}
+
       {/* Issue #123: RIR scale — dots on a line (запас → отказ), как в прототипе */}
       <div className="rir-scale" role="group" aria-label="Сколько ещё сделаешь?">
         <span className="rir-scale__label">Сколько ещё сделаешь?</span>
@@ -210,7 +215,7 @@ export function CurrentStepCard({
         className="primary current-step__done"
         type="button"
         onClick={handleDone}
-        disabled={selectedRir === null}
+        disabled={selectedRir === null || missingReps}
         aria-label={`Подход ${setNumber} выполнен`}
       >
         {selectedRir !== null ? `Готово · подход ${setNumber}` : 'Выбери остаток повторов'}
