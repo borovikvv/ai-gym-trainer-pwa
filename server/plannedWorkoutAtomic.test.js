@@ -3,7 +3,7 @@
 import pg from 'pg'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cascadeRegenerateFutureWorkouts } from './services/plannedWorkoutService.js'
+import { cascadeRegenerateFutureWorkouts, loadPlannedWorkouts } from './services/plannedWorkoutService.js'
 import { buildGeneratedPlannedWorkout } from './plannedWorkoutGenerator.js'
 
 vi.mock('./plannedWorkoutGenerator.js', () => ({ buildGeneratedPlannedWorkout: vi.fn() }))
@@ -34,7 +34,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('атомарный каскад
         rest_seconds int, intensity_target text, coach_focus text, reason text, easing_reasons text[],
         constraint reject_second check (exercise_id <> 'fail'));
       create table exercise_library (id text, name text, muscle_group text, instruction text,
-        common_mistakes text[], alternatives text[], weight_direction text, target_muscles text[]);
+        common_mistakes text[], alternatives text[], weight_direction text, equipment text, target_muscles text[]);
       create table workout_drafts (id text, user_id text, workout_day_id text, payload jsonb);
     `)
   })
@@ -59,6 +59,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('атомарный каскад
     exists(select from workout_drafts where workout_day_id = 'day') as draft
     from planned_workouts where id = 'day'`)).rows[0]
   const original = { status: 'planned', ids: ['old'], draft: true }
+
+  it('возвращает оборудование из справочника в календаре (#499)', async () => {
+    await pool.query(`
+      insert into exercise_library (id, name, equipment) values ('old', 'Отжимания', 'bodyweight');
+      update planned_workout_exercises set sets_count=2, rep_min=8, rep_max=12, target_weight=0, weight_step=2.5;
+    `)
+    const [day] = await loadPlannedWorkouts(pool, 'u')
+    expect(day.workoutDay.exercises[0].equipment).toBe('bodyweight')
+  })
 
   it('откатывает сбой второй вставки, затем успешно заменяет весь день', async () => {
     buildGeneratedPlannedWorkout.mockResolvedValueOnce(plan('one', 'fail'))
