@@ -1,6 +1,8 @@
 import type { ExercisePlan, WorkoutDay  } from '../../shared/types'
 import { matchesPainArea } from '../../shared/painAreaMuscleMap'
 import { normalizeExerciseMuscleGroup } from '../../shared/muscleGroups'
+import { easierOf, easierWeight, harderWeight, isWeightlessProgression, resolveWeightDirection } from '../../shared/weightDirection'
+import { isTimedExercise } from './exerciseMetrics'
 import { isTeenAge } from '../../shared/teenLimits'
 import { formatWeight } from '../lib/format'
 import { getCanonicalExerciseId } from './exerciseIdentity'
@@ -37,15 +39,17 @@ export function roundToStep(weight: number, step: number) {
 export function adaptExerciseForReadiness(exercise: ExercisePlan, mode: ReadinessMode, checkIn?: ReadinessCheckIn, age?: number | null): ExercisePlan {
   const option = readinessOptions.find((item) => item.mode === mode) ?? readinessOptions[0]
   const targetedState = targetedReadinessState(exercise, checkIn)
-  const step = exercise.weightStep || 2.5
-  const isTeen = isTeenAge(age)
-  const nextWeight = mode === 'normal'
-    ? exercise.targetWeight
-    : mode === 'heavy'
-      ? isTeen
-        ? exercise.targetWeight
-        : Math.max(0, roundToStep(exercise.targetWeight + step, step))
-      : Math.max(0, roundToStep(exercise.targetWeight * option.multiplier, step))
+  const step = exercise.weightStep ?? 2.5
+  const direction = resolveWeightDirection(exercise)
+  const weight = exercise.targetWeight
+  const fixed = exercise.equipment === 'bodyweight' || isTimedExercise(exercise) || isWeightlessProgression(weight, step)
+  // Округление нестандартного веса до шага не должно делать облегчение тяжелее.
+  const ease = (base: number, multiplier: number) => fixed ? base : easierOf(
+    base, roundToStep(easierWeight(base, base * (1 - multiplier), direction), step), direction,
+  )
+  const nextWeight = mode === 'heavy' && !fixed && !isTeenAge(age)
+    ? roundToStep(harderWeight(weight, step, direction), step)
+    : mode === 'light' || mode === 'very_light' ? ease(weight, option.multiplier) : weight
   const baseSetsCount = mode === 'very_light'
     ? Math.max(1, exercise.setsCount - 1)
     : exercise.setsCount
@@ -55,9 +59,9 @@ export function adaptExerciseForReadiness(exercise: ExercisePlan, mode: Readines
       ? Math.max(1, baseSetsCount - 1)
       : baseSetsCount
   const targetedWeight = targetedState === 'pain'
-    ? Math.max(0, roundToStep(nextWeight * 0.85, step))
+    ? ease(easierOf(weight, nextWeight, direction), 0.85)
     : targetedState === 'sore'
-      ? Math.max(0, roundToStep(nextWeight * 0.95, step))
+      ? ease(easierOf(weight, nextWeight, direction), 0.95)
       : nextWeight
   const nextRestSeconds = mode === 'heavy'
     ? Math.min(240, exercise.restSeconds + 30)

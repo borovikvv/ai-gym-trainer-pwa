@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ExercisePlan, WorkoutDay  } from '../../shared/types'
 import { defaultReadinessCheckIn, resolveReadinessMode } from './readinessCheckIn'
 import {
+  adaptExerciseForReadiness,
   adaptWorkoutDayForReadiness,
   applyPreviewPainOverrides,
   estimateWorkoutMinutes,
@@ -381,5 +382,27 @@ describe('applyPreviewPainOverrides', () => {
 
   it('возвращает исходный день без переопределений', () => {
     expect(applyPreviewPainOverrides(workoutDay, {})).toBe(workoutDay)
+  })
+})
+
+describe('направление веса в предпросмотре (#493)', () => {
+  it.each([
+    ['normal', 40, 40], ['light', 37.5, 42.5], ['very_light', 35, 45], ['heavy', 42.5, 37.5],
+  ] as const)('%s', (mode, load, assistance) => {
+    const base = { ...workoutDay.exercises[0], targetWeight: 40, weightStep: 2.5 }
+    const assisted = { ...base, weightDirection: 'assistance' }
+    expect(adaptExerciseForReadiness(base, mode).targetWeight).toBe(load)
+    expect(adaptExerciseForReadiness(assisted, mode).targetWeight).toBe(assistance)
+    for (const props of [{ weightStep: 0 }, { name: 'Планка' }, { equipment: 'bodyweight' }]) {
+      expect(adaptExerciseForReadiness({ ...base, targetWeight: 0, ...props }, mode).targetWeight).toBe(0)
+    }
+  })
+
+  it('учитывает локальную боль и усталость, сохраняет ограничение для подростков', () => {
+    const exercise = { ...workoutDay.exercises[0], targetWeight: 40, weightDirection: 'assistance' }
+    for (const data of [{ painAreas: ['Грудь'] }, { soreMuscleGroups: ['Грудь'] }]) {
+      expect(adaptExerciseForReadiness(exercise, 'normal', { ...defaultReadinessCheckIn, ...data }).targetWeight).toBeGreaterThan(40)
+    }
+    expect(adaptExerciseForReadiness(exercise, 'heavy', undefined, 15).targetWeight).toBe(40)
   })
 })

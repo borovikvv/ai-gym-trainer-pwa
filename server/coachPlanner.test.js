@@ -866,3 +866,16 @@ describe('шаг веса непропорционален весу', () => {
     expect(plan.changes[0]).toMatchObject({ repMin: 11, repMax: 13, targetWeight: 10 })
   })
 })
+
+it.each([
+  { name: 'Тяга', weightDirection: 'assistance' },
+  { name: 'Подтягивания в гравитроне' },
+])('при разгрузке увеличивает противовес на один шаг (#493) — $name', props => {
+  const exercise = { ...workoutDays[1].exercises[0], ...props, targetWeight: 40 }
+  const plan = buildSafeCoachPlan({
+    profile: { ...profile, trainingDays: [] }, completedWorkout, history: [],
+    workoutDays: [{ ...workoutDays[1], exercises: [exercise] }],
+    coachState: { mesocycle: { phase: 'deload', isDeload: true } },
+  })
+  expect(plan.changes[0].targetWeight).toBe(42.5)
+})
