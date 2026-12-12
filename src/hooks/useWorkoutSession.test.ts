@@ -44,7 +44,7 @@ describe('markSetDone — таймстемп подхода (#165)', () => {
     const setLogs = vi.fn()
     const { result } = renderHook(() => useWorkoutSetActions(makeOptions(setLogs)))
 
-    await act(async () => { result.current.markSetDone(0, { rpe: 8 }) })
+    await act(async () => { result.current.markSetDone(0, { reps: 8, rpe: 8 }) })
 
     const nextLogs = setLogs.mock.calls[0][0]
     expect(nextLogs[bench.id].sets[0]).toMatchObject({
@@ -59,7 +59,7 @@ describe('markSetDone — таймстемп подхода (#165)', () => {
     const setLogs = vi.fn()
     const { result } = renderHook(() => useWorkoutSetActions(makeOptions(setLogs)))
 
-    await act(async () => { result.current.markSetDone(0) })
+    await act(async () => { result.current.markSetDone(0, { reps: 8, rpe: 8 }) })
 
     const nextLogs = setLogs.mock.calls[0][0]
     expect(nextLogs[bench.id].sets[1].performedAt).toBeUndefined()
@@ -295,4 +295,12 @@ describe('замена упражнения — стартовый вес из �
 
     expect(firstSetWeight(setLogs)).toBe(5)
   })
+})
+
+it('не записывает ноль повторов или подход без выбора запаса (#491)', () => {
+  const setLogs = vi.fn()
+  const { result } = renderHook(() => useWorkoutSetActions(makeOptions(setLogs)))
+  act(() => result.current.markSetDone(0, { rpe: 8 }))
+  act(() => result.current.markSetDone(0, { reps: 6 }))
+  expect(setLogs).not.toHaveBeenCalled()
 })

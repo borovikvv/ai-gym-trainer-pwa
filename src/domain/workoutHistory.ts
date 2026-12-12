@@ -20,6 +20,15 @@ export type ExerciseLog = {
   sets: WorkoutSetInput[]
 }
 
+export function validReps(reps: number) {
+  return Number.isInteger(reps) && reps > 0 && reps <= 1000
+}
+
+// Исправление раннего подхода не должно обрезать уже выполненные упражнения.
+export function exercisesForReview(exercises: ExercisePlan[], index: number, logs: Record<string, ExerciseLog>) {
+  return exercises.filter((exercise, i) => i <= index || logs[exercise.id]?.sets.some(set => set.completed))
+}
+
 export type CreateWorkoutHistoryEntryInput = {
   userId: string
   workoutDayId: string

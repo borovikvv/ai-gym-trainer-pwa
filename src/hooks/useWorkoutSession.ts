@@ -3,7 +3,7 @@ import type { Dispatch, SetStateAction } from 'react'
 import type { ExercisePlan, WorkoutDay  } from '../../shared/types'
 import { applyLiveCoachSetUpdates } from '../domain/liveCoachSetUpdates'
 import { getCanonicalExerciseId } from '../domain/exerciseIdentity'
-import { buildNextTargets, type ExerciseLog, type WorkoutHistoryEntry } from '../domain/workoutHistory'
+import { validReps, buildNextTargets, type ExerciseLog, type WorkoutHistoryEntry } from '../domain/workoutHistory'
 import type { PlannedWorkout } from '../data/programApi'
 import type { ActiveWorkoutDraft } from './useProgramData'
 import type { NextSetHint, SetDraft } from '../components/gymTypes'
@@ -204,6 +204,11 @@ export function useWorkoutSetActions({
   function markSetDone(setIndex: number, patch?: Partial<SetDraft>) {
     const targetExerciseId = activeExercise.id
     const existing = logs[activeExercise.id] ?? createExerciseLog(activeExercise)
+    const set = existing.sets[setIndex]
+    if (!set || !validReps(patch?.reps ?? set.reps) || !patch?.rpe || patch.rpe < 1 || patch.rpe > 10) {
+      notify('Укажите повторы или секунды и выберите запас повторов')
+      return
+    }
     // Issue #133: применяем patch (например RPE из RIR-кружков) в том же
     // setLogs, что и completed — иначе отдельный updateSet и markSetDone
     // батчатся и последний (со staleSnapshot) затирает выбранное усилие.
