@@ -523,9 +523,7 @@ export async function loadCoachMemoryForUser(client: DbClient, userId: string, n
   )
   // profile / history / e1rmHistories are already computed here — expose them
   // so per-set live coach calls (liveCoachContext) don't re-query everything.
-  // Issue #444: latestAppliedAddDeloadAt нужен роуту обзора для гейта без
-  // повторного запроса.
-  return { coachMemory, coachState, profile, history, e1rmHistories, blockGoal, weeklyVolume, latestAppliedAddDeloadAt }
+  return { coachMemory, coachState, profile, history, e1rmHistories, blockGoal, weeklyVolume }
 }
 
 /**

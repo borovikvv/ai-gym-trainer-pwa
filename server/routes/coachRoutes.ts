@@ -320,7 +320,7 @@ coachRoutes.get('/coach/program-review/:userId', requireAllowedUserId, llmRateLi
     // Issue #442: белый список замен агент строит из полного справочника.
     loadExerciseLibrary(pool),
   ])
-  const { coachMemory, coachState, e1rmHistories, latestAppliedAddDeloadAt } = memoryResult
+  const { coachMemory, coachState, e1rmHistories } = memoryResult
   const history = await loadRecentHistory(pool, userId)
   // Фаза 2: «путь к цели» — правила считают траекторию по e1RM-трендам и
   // обновляют progress_note каждой активной цели; свежие оценки попадают в
@@ -407,7 +407,6 @@ coachRoutes.get('/coach/program-review/:userId', requireAllowedUserId, llmRateLi
       userId,
       changes: review.changes,
       mesocycleState: coachState?.mesocycle ?? null,
-      latestAppliedAddDeloadAt: latestAppliedAddDeloadAt ?? null,
       now: generatedAt,
     })
   } finally {
