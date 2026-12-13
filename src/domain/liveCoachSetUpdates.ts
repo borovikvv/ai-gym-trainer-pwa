@@ -57,6 +57,7 @@ export function applyLiveCoachSetUpdates<TSet extends EditableSet>({
     return {
       ...set,
       weight: update.recommendedWeight,
+      prefilledWeight: update.recommendedWeight,
       weightInput: formatWeight(update.recommendedWeight),
       reps: update.recommendedReps,
       repsInput: String(update.recommendedReps),

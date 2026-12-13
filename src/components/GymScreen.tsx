@@ -35,7 +35,7 @@ type GymScreenProps = {
   clearRestTimer: () => void
   extendRest: (seconds: number) => void
   editCompletedSet: (setIndex: number) => void
-  updateSetWeight: (setIndex: number, value: string) => void
+  updateSetWeight: (setIndex: number, value: string, source?: 'coach') => void
   updateSetReps: (setIndex: number, value: string) => void
         markSetDone: (setIndex: number, patch?: Partial<WorkoutSetInput>) => void
         addSet: () => void
@@ -109,7 +109,7 @@ export function GymScreen({
     if (currentSet && currentSet.weight === rec.weight && currentSet.reps === rec.reps) return
 
     // Apply recommendation
-    updateSetWeight(activeSetIndex, String(rec.weight))
+    updateSetWeight(activeSetIndex, String(rec.weight), 'coach')
     updateSetReps(activeSetIndex, String(rec.reps))
   }, [visibleNextSetRecommendation, activeSetIndex, activeExercise.id, allSetsCompleted, activeLog.sets, updateSetWeight, updateSetReps])
 

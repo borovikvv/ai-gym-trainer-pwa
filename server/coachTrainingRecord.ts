@@ -70,6 +70,7 @@ export interface TrainingRecord {
     changes?: TrainingRecordChange[]
   }
   outcome: {
+    weightEdits?: { observed: number; changed: number }
     completedReps: number
     avgRpe: number
     painCount: number
@@ -179,6 +180,7 @@ export async function saveTrainingRecord(
   analysisResult?: ProgressAnalysis | null,
 ): Promise<void> {
   // Compute outcome from completed sets
+  const weightEdits = { observed: 0, changed: 0 }
   let completedReps = 0
   let rpeSum = 0
   let rpeCount = 0
@@ -188,6 +190,12 @@ export async function saveTrainingRecord(
     if (exercise.pain) painCount++
     for (const set of exercise.sets ?? []) {
       if (set.completed) {
+        // #505. Расхождение с планом может создать сам тренер. Сравниваем
+        // только с последней автоподстановкой, известной на клиенте.
+        if (set.prefilledWeight != null && !set.isWarmup && (set.weight > 0 || set.prefilledWeight > 0)) {
+          weightEdits.observed++
+          if (set.weight !== set.prefilledWeight) weightEdits.changed++
+        }
         completedReps += set.reps
         if (set.rpe) {
           rpeSum += set.rpe
@@ -228,6 +236,7 @@ export async function saveTrainingRecord(
       changes: decision.changes ?? [],
     },
     outcome: {
+      weightEdits,
       completedReps,
       avgRpe: rpeCount > 0 ? Math.round((rpeSum / rpeCount) * 10) / 10 : 0,
       painCount,

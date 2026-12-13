@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { llmAuditScope, sessionRef } from '../lib/llmAuditScope.js'
 import { pool } from '../db.js'
 import { deleteWorkoutDraft, loadActiveWorkoutDraft, loadWorkoutHistory, saveWorkoutDraft, saveWorkoutHistoryEntry, runPostWorkoutCoachChain } from '../services/workoutService.js'
 import { runMemoryReflection } from '../services/memoryReflectionService.js'
@@ -17,12 +18,13 @@ workoutRoutes.get('/workout-history', async (_req, res) => {
 workoutRoutes.post('/workout-history', async (req, res, next) => {
   assertAllowedUserId(req.body?.userId)
   req.body = parseOrThrow(workoutHistoryEntrySchema, req.body)
+  const ref = sessionRef(req.body.userId, req.body.id)
   const client = await pool.connect()
   let saveResult: Awaited<ReturnType<typeof saveWorkoutHistoryEntry>>
   let shouldRunCoachChain = false
   try {
     await client.query('begin')
-    saveResult = await saveWorkoutHistoryEntry(client, req.body)
+    saveResult = await llmAuditScope.run(ref, saveWorkoutHistoryEntry, client, req.body)
     if (!saveResult.replayed) {
       // Для новой версии один раз пересчитываем план и память. Для сессий
       // до миграции #503 сохраняем уже занятую отметку #408.
@@ -46,7 +48,7 @@ workoutRoutes.post('/workout-history', async (req, res, next) => {
   // тренера (раньше это занимало ~1.5–2 минуты в открытой транзакции).
   res.status(201).json({ ok: true, coachPlan: null, debrief: saveResult.debrief ?? null })
   if (!saveResult.replayed && shouldRunCoachChain) {
-    runPostWorkoutCoachChain(pool, saveResult.sanitizedEntry, saveResult.painLog)
+    llmAuditScope.run(ref, runPostWorkoutCoachChain, pool, saveResult.sanitizedEntry, saveResult.painLog)
       .then((coachPlan) => {
         logActivity('workout.saved', {
           ...buildWorkoutSavedEvent(req.body),
@@ -56,7 +58,7 @@ workoutRoutes.post('/workout-history', async (req, res, next) => {
       })
       .catch((err) => console.error('runPostWorkoutCoachChain (non-fatal):', err instanceof Error ? err.message : err))
 
-    runMemoryReflection({ client: pool, entry: req.body, debrief: saveResult.debrief })
+    llmAuditScope.run(ref, runMemoryReflection, { client: pool, entry: req.body, debrief: saveResult.debrief })
       .catch((err) => console.error('memoryReflection (non-fatal):', err instanceof Error ? err.message : err))
   }
 })

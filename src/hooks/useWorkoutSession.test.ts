@@ -35,6 +35,18 @@ function makeOptions(setLogs: ReturnType<typeof vi.fn>) {
   } as unknown as Parameters<typeof useWorkoutSetActions>[0]
 }
 
+it('помнит последнее автозаполнение при ручной правке веса и обновляет его при новом совете (#505)', () => {
+  const setLogs = vi.fn()
+  const options = makeOptions(setLogs)
+  const { result } = renderHook(() => useWorkoutSetActions(options))
+  act(() => result.current.updateSetWeight(0, '55'))
+  const edited = setLogs.mock.calls[0][0](options.logs)
+  expect(edited[bench.id].sets[0]).toMatchObject({ weight: 55, prefilledWeight: 50 })
+  act(() => result.current.updateSetWeight(0, '52,5', 'coach'))
+  const automatic = setLogs.mock.calls[1][0](edited)
+  expect(automatic[bench.id].sets[0]).toMatchObject({ weight: 52.5, prefilledWeight: 52.5 })
+})
+
 // Issue #165: момент завершения снимается на клиенте — при пакетном
 // сохранении колонка в БД зафиксировала бы время сохранения, а не подхода.
 describe('markSetDone — таймстемп подхода (#165)', () => {

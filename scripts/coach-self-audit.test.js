@@ -433,11 +433,11 @@ describe('parseLlmCallLine (issue #427)', () => {
   it('разбирает вызов во все поля', () => {
     const line = llmCallLine({
       caller: 'coachNarrator', model: 'gpt-4o-mini', latencyMs: 1234,
-      ok: true, truncated: false, completionTokens: 42, maxTokens: 500, timeoutMs: 6000, reason: null,
+      ok: true, truncated: false, promptTokens: 123, completionTokens: 42, maxTokens: 500, timeoutMs: 6000, reason: null,
     })
     expect(parseLlmCallLine(line)).toEqual({
       caller: 'coachNarrator', model: 'gpt-4o-mini', latencyMs: 1234,
-      ok: true, truncated: false, completionTokens: 42, maxTokens: 500, timeoutMs: 6000, reason: null,
+      ok: true, truncated: false, promptTokens: 123, completionTokens: 42, maxTokens: 500, timeoutMs: 6000, reason: null,
     })
   })
 

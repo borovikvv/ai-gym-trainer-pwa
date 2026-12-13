@@ -18,6 +18,7 @@ import { requestWakeLock } from './useWakeLock'
 export const createSets = (exercise: ExercisePlan, targetWeight = exercise.targetWeight): SetDraft[] =>
   Array.from({ length: exercise.setsCount }, () => ({
     weight: targetWeight,
+    prefilledWeight: targetWeight,
     weightInput: formatWeight(targetWeight),
     reps: 0,
     repsInput: '',
@@ -96,7 +97,7 @@ type UseWorkoutSetActionsOptions = {
   setRestRemainingSeconds: Dispatch<SetStateAction<number>>
   setCoachNextSetHint: (hint: NextSetHint | null) => void
   getLocalNextSetRecommendation: (completedSets: SetDraft[]) => LocalNextSetRecommendation | null
-  requestServerNextSet: (payload: { completedSets: SetDraft[]; remainingSets: number; pain: boolean }) => Promise<NextSetHint | null>
+  requestServerNextSet: (payload: { setPerformedAt?: string; completedSets: SetDraft[]; remainingSets: number; pain: boolean }) => Promise<NextSetHint | null>
   persistWorkoutDraft: (nextLogs: Record<string, ExerciseLog>) => void
   notify: (message: string) => void
 }
@@ -155,9 +156,12 @@ export function useWorkoutSetActions({
     })
   }
 
-  function updateSetWeight(setIndex: number, value: string) {
+  function updateSetWeight(setIndex: number, value: string, source?: 'coach') {
     const parsed = parseDecimalInput(value)
-    updateSet(setIndex, { weightInput: parsed.display, weight: parsed.number })
+    updateSet(setIndex, {
+      weightInput: parsed.display, weight: parsed.number,
+      ...(source === 'coach' ? { prefilledWeight: parsed.number } : {}),
+    })
   }
 
   function updateSetReps(setIndex: number, value: string) {
@@ -179,6 +183,7 @@ export function useWorkoutSetActions({
       const weight = lastSet?.weight ?? plannedWeight(activeExercise, nextTargets)
       const newSet: SetDraft = {
         weight,
+        prefilledWeight: weight,
         weightInput: formatWeight(weight),
         reps: 0,
         repsInput: '',
@@ -229,6 +234,7 @@ export function useWorkoutSetActions({
       return {
         ...set,
         weight: recommendation.weight,
+        prefilledWeight: recommendation.weight,
         weightInput: formatWeight(recommendation.weight),
         reps: recommendation.reps,
         repsInput: String(recommendation.reps),
@@ -249,6 +255,7 @@ export function useWorkoutSetActions({
     // параллельных вызова давали противоречивые подсказки.
     requestServerNextSet({
       completedSets: completedOnly,
+      setPerformedAt: completedSets[setIndex].performedAt,
       remainingSets: completedSets.slice(setIndex + 1).filter((set) => !set.completed).length,
       pain: Boolean(existing.pain),
     })

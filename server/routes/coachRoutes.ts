@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { llmAuditScope, setRef } from '../lib/llmAuditScope.js'
 import { pool } from '../db.js'
 import { buildLiveStrategyDecision, requestLlmLiveStrategy } from '../coachBrain.js'
 import { buildNextSetDecision } from '../coachSetAdvisor.js'
@@ -86,7 +87,8 @@ coachRoutes.post('/coach/next-set', requireAllowedUserId, llmRateLimiter, async 
 
   // Фаза 1 (план развития): LLM refines the rules baseline on every set,
   // clamped by user policy; falls back to rulesDecision on any failure.
-  const { decision, prompt, clamped } = await buildNextSetDecision({
+  const ref = setRef(body.userId, exercisePayload.id, body.setPerformedAt)
+  const { decision, prompt, clamped } = await llmAuditScope.run(ref, buildNextSetDecision, {
     client: pool,
     userId: String(body.userId ?? ''),
     policy: userTrainingPolicy,
