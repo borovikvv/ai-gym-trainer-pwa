@@ -195,6 +195,7 @@ describe('POST /workout-history — фоновая цепочка тренера
     expect(res.statusCode).toBe(201)
     expect(runPostWorkoutCoachChain).toHaveBeenCalledTimes(1)
     expect(runPostWorkoutCoachChain).toHaveBeenCalledWith(pool, sanitizedEntry, null)
+    expect(runMemoryReflection).toHaveBeenCalledOnce()
   })
 
   it('не запускает цепочку повторно, когда claim уже занят (тот же id)', async () => {
@@ -206,6 +207,23 @@ describe('POST /workout-history — фоновая цепочка тренера
 
     expect(res.statusCode).toBe(201)
     expect(runPostWorkoutCoachChain).not.toHaveBeenCalled()
+    expect(runMemoryReflection).not.toHaveBeenCalled()
+  })
+
+  it('возвращает записанный итог без нового запуска планирования и памяти (#503)', async () => {
+    const client = clientWithClaim(1)
+    vi.mocked(pool.connect).mockResolvedValue(client)
+    const debrief = { qualityScore: 80 }
+    vi.mocked(saveWorkoutHistoryEntry).mockResolvedValue({ replayed: true, debrief })
+
+    const res = await invokeHandler(routeHandler(), validRequest())
+
+    expect(res.statusCode).toBe(201)
+    expect(res.body).toEqual({ ok: true, debrief, coachPlan: null })
+    expect(client.query.mock.calls).toEqual([['begin'], ['commit']])
+    expect(client.release).toHaveBeenCalledOnce()
+    expect(runPostWorkoutCoachChain).not.toHaveBeenCalled()
+    expect(runMemoryReflection).not.toHaveBeenCalled()
   })
 
   it('отвечает 201, не дожидаясь завершения цепочки', async () => {

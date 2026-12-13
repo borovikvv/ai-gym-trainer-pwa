@@ -56,6 +56,18 @@ describe('buildPostWorkoutSignal (#419)', () => {
     expect(result?.parsedAt).not.toBeNull()
   })
 
+  it('при правке веса сохраняет разбор, а при изменении текста классифицирует заново (#503)', async () => {
+    mockedRequestLlmJson.mockResolvedValueOnce({ type: 'easy' }).mockResolvedValueOnce({ type: 'tired' })
+    const original = await buildPostWorkoutSignal(INPUT)
+    const corrected = await buildPostWorkoutSignal({ ...INPUT, actualWeight: 85, deviation: 7.5 }, original)
+    expect(corrected?.trigger.actualWeight).toBe(85)
+    expect(corrected?.parsedAt).toBe(original?.parsedAt)
+    expect(mockedRequestLlmJson).toHaveBeenCalledOnce()
+    const changed = await buildPostWorkoutSignal({ ...INPUT, responseText: 'устал' }, corrected)
+    expect(changed?.signalType).toBe('tired')
+    expect(mockedRequestLlmJson).toHaveBeenCalledTimes(2)
+  })
+
   it('регресс #246: сбой LLM → служебный «unparsed», текст ответа сохранён как есть', async () => {
     mockedRequestLlmJson.mockResolvedValue(null)
 

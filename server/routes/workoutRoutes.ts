@@ -19,21 +19,22 @@ workoutRoutes.post('/workout-history', async (req, res, next) => {
   req.body = parseOrThrow(workoutHistoryEntrySchema, req.body)
   const client = await pool.connect()
   let saveResult: Awaited<ReturnType<typeof saveWorkoutHistoryEntry>>
-  let shouldRunCoachChain: boolean
+  let shouldRunCoachChain = false
   try {
     await client.query('begin')
     saveResult = await saveWorkoutHistoryEntry(client, req.body)
-    // Issue #408: атомарный claim в той же транзакции, что и запись сессии.
-    // Повтор запроса из офлайн-очереди (или обрыв соединения после отправки)
-    // видит coach_chain_claimed_at занятым и не гонит LLM-цепочку второй раз.
-    const claim = await client.query(
-      `update public.workout_sessions
-       set coach_chain_claimed_at = now()
-       where id = $1 and coach_chain_claimed_at is null
-       returning id`,
-      [req.body.id],
-    )
-    shouldRunCoachChain = (claim.rowCount ?? 0) > 0
+    if (!saveResult.replayed) {
+      // Для новой версии один раз пересчитываем план и память. Для сессий
+      // до миграции #503 сохраняем уже занятую отметку #408.
+      const claim = await client.query(
+        `update public.workout_sessions
+         set coach_chain_claimed_at = now()
+         where id = $1 and (coach_chain_claimed_at is null or $2)
+         returning id`,
+        [req.body.id, saveResult.correction],
+      )
+      shouldRunCoachChain = (claim.rowCount ?? 0) > 0
+    }
     await client.query('commit')
   } catch (error) {
     await client.query('rollback')
@@ -44,7 +45,7 @@ workoutRoutes.post('/workout-history', async (req, res, next) => {
   // Issue #408: ответ отдаётся сразу после записи в БД, не дожидаясь LLM-цепочки
   // тренера (раньше это занимало ~1.5–2 минуты в открытой транзакции).
   res.status(201).json({ ok: true, coachPlan: null, debrief: saveResult.debrief ?? null })
-  if (shouldRunCoachChain) {
+  if (!saveResult.replayed && shouldRunCoachChain) {
     runPostWorkoutCoachChain(pool, saveResult.sanitizedEntry, saveResult.painLog)
       .then((coachPlan) => {
         logActivity('workout.saved', {
@@ -54,11 +55,10 @@ workoutRoutes.post('/workout-history', async (req, res, next) => {
         })
       })
       .catch((err) => console.error('runPostWorkoutCoachChain (non-fatal):', err instanceof Error ? err.message : err))
+
+    runMemoryReflection({ client: pool, entry: req.body, debrief: saveResult.debrief })
+      .catch((err) => console.error('memoryReflection (non-fatal):', err instanceof Error ? err.message : err))
   }
-  // Фаза 2: пост-тренировочная рефлексия памяти тренера. Вне транзакции,
-  // fire-and-forget через pool — сбой не влияет на сохранение тренировки.
-  runMemoryReflection({ client: pool, entry: req.body, debrief: saveResult.debrief ?? null })
-    .catch((err) => console.error('memoryReflection (non-fatal):', err instanceof Error ? err.message : err))
 })
 
 workoutRoutes.post('/workout-drafts', async (req, res) => {

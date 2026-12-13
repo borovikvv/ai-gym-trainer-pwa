@@ -63,19 +63,23 @@ Returns all workout sessions (all users) with sets and progression events.
 ```
 
 ### `POST /workout-history`
-Save a completed workout. Triggers:
-1. `saveWorkoutDebriefRecommendation` — quality score + debrief
-2. `markPlannedWorkoutCompleted` — marks the planned workout as done
-3. `planAndApplyNextWorkout` — recalculates next program exercise
-4. `regeneratePlannedWorkout` — regenerates the NEXT planned workout with updated mesocycle
+The server commits the session, sets, progression and debrief before returning HTTP 201. Planning and memory reflection run in the background.
+
+- A repeated POST returns the stored debrief for that version. This also applies to concurrent requests and retries after a lost response. No sets are rewritten and no model calls are repeated.
+- For the same session ID, user and workout day, a new payload is a correction. It replaces the sets and current debrief and triggers processing once for the new version. Resending a previously accepted version returns its original acknowledgement without reverting the correction.
+- The version uses the validated JSON payload. Object key order, the save attempt timestamp (`completedAt`), client calculations (`totalVolume`, `qualityScore`, `debrief`) and local `sync` metadata are ignored. Set order and the athlete's answer count. An unchanged answer reuses its previous classification even when the weights change.
+- Reusing an ID for another user or workout day returns HTTP 409.
+
+The first POST for a session created before the receipt migration establishes its first stored response. An existing coach claim prevents another planning or memory update on that first POST.
+
 ```json
 // Request body:
 { "id": "...", "userId": "...", "workoutDayId": "...", "completedAt": "...",
   "totalVolume": 1775, "readinessCheckIn": {...},
   "exercises": [{ "exerciseId": "...", "sets": [...], "nextRecommendedWeight": 60,
     "progressionType": "increase", "progressionReason": "..." }] }
-// Response:
-{ "coachPlan": {...}, "debrief": {...} }
+// HTTP 201
+{ "ok": true, "coachPlan": null, "debrief": {...} }
 ```
 
 ---
