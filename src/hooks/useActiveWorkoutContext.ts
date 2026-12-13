@@ -156,6 +156,7 @@ export function useActiveWorkoutContext({
           repMax: exercise.repMax,
           weightStep: exercise.weightStep,
           equipment: exercise.equipment,
+          weightDirection: exercise.weightDirection,
           sets: log.sets,
           pain: log.pain,
           avgRepDeviation,

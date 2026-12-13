@@ -34,6 +34,7 @@ export type ProgressionInput = {
    * 'bodyweight'). Основной сигнал «безвесовой» прогрессии — у брусьев/отжиманий
    * вес 0, но шаг 2.5, и пара (0, шаг>0) раньше ошибочно включала весовую ветку. */
   equipment?: string | null
+  weightDirection?: string | null
 }
 
 export type ProgressionResult = {
@@ -61,9 +62,7 @@ export function countPreviousFailures(
 
 export function calculateProgression(input: ProgressionInput): ProgressionResult {
   const completedSets = input.sets.filter((set) => set.completed && set.reps > 0 && !set.isWarmup)
-  // Issue #173: направление веса из общего хелпера (поле справочника приоритетно,
-  // здесь — фолбэк по названию, т.к. вход содержит только exerciseName).
-  const direction = resolveWeightDirection(input.exerciseName)
+  const direction = resolveWeightDirection({ name: input.exerciseName, weightDirection: input.weightDirection })
   const assisted = direction === 'assistance'
   // Issue #192: ни веса, ни шага — прогрессия идёт по повторам (у планки — по
   // секундам), и все тексты ниже говорят о них, а не о нулевых килограммах.

@@ -27,6 +27,7 @@ interface PlannedExerciseRow {
   alternatives: string[] | null
   /** Issue #173: 'load' | 'assistance' из справочника. */
   weight_direction: string | null
+  equipment: string | null
   sort_order: string | number
   sets_count: string | number
   rep_min: string | number
@@ -185,6 +186,7 @@ export async function loadPlannedWorkouts(client: DbClient, userId: string, opti
             el.common_mistakes,
             el.alternatives,
             el.weight_direction,
+            el.equipment,
             el.target_muscles,
             pwe.sort_order,
             pwe.sets_count,
