@@ -105,7 +105,8 @@ function App() {
     activeWorkoutDayId,
     setActiveWorkoutDayId,
     history,
-    setHistory,
+    updateHistory,
+    retryWorkout,
     plannedWorkouts,
     setPlannedWorkouts,
     restoredDraftKey,
@@ -485,41 +486,6 @@ function App() {
     }
   }, [activeUserId, history.length, plannedWorkouts.length])
 
-  // Issue #39: replay offline-queued requests when connectivity returns.
-  // Also checks on app startup (in case the user was offline when they
-  // saved a workout and reopened the app with internet).
-  useEffect(() => {
-    let cancelled = false
-    async function tryReplay() {
-      const { replayQueuedRequests, getQueuedCount } = await import('./lib/offlineQueue')
-      const count = await getQueuedCount()
-      if (count === 0) return
-      const { sent, abandoned } = await replayQueuedRequests()
-      if (!cancelled && sent > 0) {
-        notify(`Отправлено в базу: ${sent} отложенн${sent === 1 ? 'ая' : 'ых'} трениров${sent === 1 ? 'ка' : 'ок'}`)
-        // Reload history from server to reflect the synced data.
-        try {
-          const { loadWorkoutHistoryFromApi } = await import('./data/workoutApi')
-          const remoteHistory = await loadWorkoutHistoryFromApi()
-          setHistory(remoteHistory)
-        } catch { /* non-fatal */ }
-      }
-      // Issue #465: записи, исчерпавшие попытки, удалены из очереди — о потере
-      // сообщаем явно, а не выбрасываем молча.
-      if (!cancelled && abandoned > 0) {
-        notify(`Не доставлено в базу: ${abandoned} трениров${abandoned === 1 ? 'ка' : 'ки'}. Сервер отклонил запрос — откройте тренировку и сохраните заново.`)
-      }
-    }
-    // Try on startup.
-    tryReplay()
-    // Listen for 'online' event.
-    window.addEventListener('online', tryReplay)
-    return () => {
-      cancelled = true
-      window.removeEventListener('online', tryReplay)
-    }
-  }, [notify, setHistory])
-
   // Issue #419: единственный повод задать вопрос на экране итогов — отклонение
   // фактического веса от плана. Не больше одного вопроса за тренировку.
   const reviewDeviationTarget = useMemo(
@@ -559,7 +525,7 @@ function App() {
     logs,
     postWorkoutSignal: postWorkoutSignalInput,
     history,
-    setHistory,
+    updateHistory,
     setPlannedWorkouts,
     clearActiveWorkoutDraft,
     reloadProgramDataForUser,
@@ -624,6 +590,7 @@ function App() {
 
           {screen === 'home' && (
             <CoachHomePage
+              onRetryWorkout={retryWorkout}
               activeWorkoutDay={activeWorkoutDay}
               manualWorkoutDaySelected={manualWorkoutDaySelected || restoredDraftKey === activeDraftId()}
               scheduledWorkoutDays={scheduledWorkoutDays}

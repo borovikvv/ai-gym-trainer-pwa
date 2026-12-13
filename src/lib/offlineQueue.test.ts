@@ -1,89 +1,68 @@
-import { IDBFactory } from 'fake-indexeddb'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { enqueueRequest, loadQueuedWorkouts, removeQueuedWorkout } from './offlineQueue'
+import type { WorkoutHistoryEntry } from '../domain/workoutHistory'
 
-const TOKEN = 'test-client-token'
-
-function configureToken(token: string) {
-  vi.stubEnv('MODE', 'production')
-  vi.stubEnv('VITE_API_AUTH_TOKEN', token)
-  vi.resetModules()
+const entry: WorkoutHistoryEntry = {
+  id: 'one', userId: 'oleg', workoutDayId: 'day', workoutDayName: 'A',
+  completedAt: new Date().toISOString(), totalVolume: 0, exercises: [], sync: { state: 'pending' },
 }
 
 beforeEach(() => {
-  // jsdom does not implement IndexedDB — without a polyfill the queue
-  // functions silently fall into their catch branches and test nothing.
-  // A fresh IDBFactory per test keeps tests from sharing DB state.
   vi.stubGlobal('indexedDB', new IDBFactory())
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   vi.resetModules()
 })
 
-describe('offlineQueue replay', () => {
-  it('adds the X-API-Token header when replaying queued requests', async () => {
-    configureToken(TOKEN)
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 })
-    vi.stubGlobal('fetch', fetchMock)
-    const { enqueueRequest, replayQueuedRequests, getQueuedRequests } = await import('./offlineQueue')
-
-    await enqueueRequest(
-      'http://api.test/api/workout-history',
-      'POST',
-      { foo: 'bar' },
-      { 'Content-Type': 'application/json' },
-    )
-
-    const { sent } = await replayQueuedRequests()
-
-    expect(sent).toBe(1)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe('http://api.test/api/workout-history')
-    expect(init.headers).toEqual({
-      'Content-Type': 'application/json',
-      'X-API-Token': TOKEN,
-    })
-    expect(await getQueuedRequests()).toEqual([])
-  })
-
-  it('keeps a request that fails with 401 so it can be replayed after a new login', async () => {
-    // Issue #404: с входом по cookie 401 = «сессии нет или она истекла».
-    // Это восстановимо: пользователь входит заново, и записанные офлайн
-    // подходы должны доехать. Раньше запрос удалялся и терялся молча.
-    configureToken(TOKEN)
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401 })
-    vi.stubGlobal('fetch', fetchMock)
-    const { enqueueRequest, replayQueuedRequests, getQueuedRequests } = await import('./offlineQueue')
-
-    await enqueueRequest('http://api.test/api/workout-history', 'POST', { foo: 'bar' })
-
-    await replayQueuedRequests()
-
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    const queued = await getQueuedRequests()
-    expect(queued).toHaveLength(1)
-    expect(queued[0].retryCount).toBe(1)
-  })
-
-  it('удаляет и считает записи, исчерпавшие лимит попыток (issue #465)', async () => {
-    configureToken(TOKEN)
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 400 })
-    vi.stubGlobal('fetch', fetchMock)
-    const { enqueueRequest, replayQueuedRequests, getQueuedRequests } = await import('./offlineQueue')
-
-    await enqueueRequest('http://api.test/api/workout-history', 'POST', { foo: 'bar' })
-
-    // Пять реплеев накручивают retryCount до лимита (5).
-    for (let i = 0; i < 5; i++) {
-      expect(await replayQueuedRequests()).toEqual({ sent: 0, abandoned: 0 })
+it('сохраняет прежнюю очередь после пяти сбоев, обновляет и удаляет по ID тренировки', async () => {
+  await loadQueuedWorkouts()
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('ai-gym-trainer-offline', 1)
+    request.onsuccess = () => {
+      const tx = request.result.transaction('request-queue', 'readwrite')
+      const row = { url: '/api/workout-history', method: 'POST', body: JSON.stringify({ ...entry, sync: undefined }), retryCount: 5 }
+      tx.objectStore('request-queue').add(row)
+      tx.objectStore('request-queue').add(row)
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error ?? new Error('Legacy queue unavailable'))
+      request.result.close()
     }
-    expect(await getQueuedRequests()).toHaveLength(1)
-
-    // Шестой — запись исчерпала попытки: удаляем и сообщаем о потере.
-    expect(await replayQueuedRequests()).toEqual({ sent: 0, abandoned: 1 })
-    expect(await getQueuedRequests()).toEqual([])
   })
+  expect(await loadQueuedWorkouts()).toEqual([entry])
+  await enqueueRequest({ ...entry, sync: { state: 'auth' } })
+  expect(await loadQueuedWorkouts()).toMatchObject([{ id: entry.id, sync: { state: 'auth' } }])
+  await removeQueuedWorkout(entry.id)
+  expect(await loadQueuedWorkouts()).toEqual([])
+})
+
+it('сообщает об отменённой транзакции даже после успеха put', async () => {
+  vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(function (this: IDBObjectStore, value) {
+    const req = this.add(value)
+    req.onsuccess = () => this.transaction.abort()
+    return req
+  })
+  await expect(enqueueRequest(entry)).rejects.toThrow()
+  expect(await loadQueuedWorkouts()).toEqual([])
+})
+
+it('повтор использует текущий токен, исключает sync из POST и читает Retry-After', async () => {
+  vi.stubEnv('MODE', 'production')
+  vi.stubEnv('VITE_API_BASE_URL', 'http://api.test')
+  vi.stubEnv('VITE_API_AUTH_TOKEN', 'current-token')
+  const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 429, headers: { 'Retry-After': '120' } }))
+  vi.stubGlobal('fetch', fetchMock)
+  const { saveWorkoutEntryToApi } = await import('../data/workoutApi')
+  await enqueueRequest(entry)
+  const [queued] = await loadQueuedWorkouts()
+  await expect(saveWorkoutEntryToApi(queued)).rejects.toMatchObject({ status: 429, retryAfter: '120' })
+  const [url, init] = fetchMock.mock.calls[0]
+  expect(url).toBe('http://api.test/api/workout-history')
+  expect(init.headers['X-API-Token']).toBe('current-token')
+  expect(JSON.parse(init.body)).toEqual({ ...entry, sync: undefined })
+  expect(JSON.parse(init.body)).not.toHaveProperty('sync')
 })

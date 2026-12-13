@@ -4,12 +4,9 @@ import { useWorkoutSave } from './useWorkoutSave'
 import { defaultReadinessCheckIn } from '../domain/readinessCheckIn'
 import { WorkoutSaveError } from '../data/workoutApi'
 import { loadPlannedWorkoutsFromApi } from '../data/programApi'
-import { saveHistory } from './useProgramData'
-import type { WorkoutDay } from '../../shared/types'
+import type { WorkoutDay, WorkoutHistoryEntry } from '../../shared/types'
 
 vi.mock('../data/programApi', () => ({ loadPlannedWorkoutsFromApi: vi.fn() }))
-
-vi.mock('./useProgramData', () => ({ saveHistory: vi.fn() }))
 
 const workoutApi = vi.hoisted(() => ({
   configured: false,
@@ -35,7 +32,7 @@ vi.mock('../lib/offlineQueue', () => ({ enqueueRequest: offlineQueue.enqueueRequ
 
 beforeEach(() => {
   vi.mocked(loadPlannedWorkoutsFromApi).mockReset().mockResolvedValue([])
-  vi.mocked(saveHistory).mockClear()
+  localStorage.clear()
   workoutApi.configured = false
   workoutApi.saveWorkoutEntryToApi.mockReset()
   workoutApi.loadWorkoutHistoryFromApi.mockReset().mockResolvedValue([])
@@ -58,6 +55,11 @@ const workoutDay: WorkoutDay = {
 } as unknown as WorkoutDay
 
 function makeOptions(overrides: Partial<Parameters<typeof useWorkoutSave>[0]> = {}) {
+  let latest: WorkoutHistoryEntry[] = overrides.history ?? []
+  const updateHistory = vi.fn((update: (items: WorkoutHistoryEntry[]) => WorkoutHistoryEntry[]) => {
+    latest = update(latest)
+    return true
+  })
   return {
     activeUserId: 'vyacheslav',
     activeWorkoutDay: workoutDay,
@@ -65,7 +67,8 @@ function makeOptions(overrides: Partial<Parameters<typeof useWorkoutSave>[0]> = 
     readinessCheckIn: null,
     logs: {},
     history: [],
-    setHistory: vi.fn(),
+    updateHistory,
+    saved: () => latest,
     setPlannedWorkouts: vi.fn(),
     clearActiveWorkoutDraft: vi.fn(),
     reloadProgramDataForUser: vi.fn().mockResolvedValue(undefined),
@@ -77,19 +80,17 @@ function makeOptions(overrides: Partial<Parameters<typeof useWorkoutSave>[0]> = 
     navigate: vi.fn(),
     notify: vi.fn(),
     ...overrides,
-  } as Parameters<typeof useWorkoutSave>[0]
+  }
 }
 
 describe('useWorkoutSave — issue #249: user rating removed', () => {
   it('saves an entry without userRating', async () => {
-    const setHistory = vi.fn()
-    const { result } = renderHook(() =>
-      useWorkoutSave(makeOptions({ setHistory })),
-    )
+    const options = makeOptions()
+    const { result } = renderHook(() => useWorkoutSave(options))
 
     await act(async () => { await result.current.saveWorkoutAndExit() })
 
-    const [savedEntry] = setHistory.mock.calls[0][0]
+    const [savedEntry] = options.saved()
     expect(savedEntry.userRating).toBeUndefined()
   })
 
@@ -128,14 +129,12 @@ describe('useWorkoutSave — issue #419: сигнал ответа атлета'
   }
 
   it('передаёт postWorkoutSignal в сохраняемую запись', async () => {
-    const setHistory = vi.fn()
-    const { result } = renderHook(() =>
-      useWorkoutSave(makeOptions({ setHistory, postWorkoutSignal: signal })),
-    )
+    const options = makeOptions({ postWorkoutSignal: signal })
+    const { result } = renderHook(() => useWorkoutSave(options))
 
     await act(async () => { await result.current.saveWorkoutAndExit() })
 
-    const [savedEntry] = setHistory.mock.calls[0][0]
+    const [savedEntry] = options.saved()
     expect(savedEntry.postWorkoutSignal).toEqual(signal)
   })
 
@@ -182,7 +181,43 @@ describe('useWorkoutSave — issue #465: 4xx не уходит в очередь
     expect(workoutApi.saveWorkoutEntryToApi).toHaveBeenCalledOnce()
     expect(workoutApi.loadWorkoutHistoryFromApi).not.toHaveBeenCalled()
     expect(offlineQueue.enqueueRequest).toHaveBeenCalledTimes(1)
-    expect(notify).toHaveBeenCalledWith('Сохранено локально. Отправим в базу при появлении интернета.')
+    expect(offlineQueue.enqueueRequest.mock.calls[0][0].sync.state).toBe('pending')
+  })
+
+  it('429 сохраняет локальную сессию до разрешённого времени повтора', async () => {
+    const now = Date.now()
+    workoutApi.saveWorkoutEntryToApi.mockRejectedValue(new WorkoutSaveError(429, '', '90'))
+    const options = makeOptions()
+    const { result } = renderHook(() => useWorkoutSave(options))
+    await act(() => result.current.saveWorkoutAndExit())
+    expect(offlineQueue.enqueueRequest).toHaveBeenCalledOnce()
+    const [saved] = options.saved()
+    expect(saved.sync?.state).toBe('pending')
+    expect(saved.sync?.retryAt).toBeGreaterThanOrEqual(now + 90000)
+    expect(options.clearActiveWorkoutDraft).toHaveBeenCalledOnce()
+  })
+
+  it('ошибка очереди оставляет запись только в локальной истории для ручного повтора', async () => {
+    workoutApi.saveWorkoutEntryToApi.mockRejectedValue(new Error('offline'))
+    offlineQueue.enqueueRequest.mockRejectedValue(new Error('IndexedDB unavailable'))
+    const options = makeOptions()
+    const { result } = renderHook(() => useWorkoutSave(options))
+    await act(() => result.current.saveWorkoutAndExit())
+    expect(options.saved()).toMatchObject([{ sync: { state: 'local' } }])
+    expect(options.updateHistory).toHaveBeenCalledWith(expect.any(Function), true)
+    expect(options.clearActiveWorkoutDraft).toHaveBeenCalledOnce()
+  })
+
+  it('если оба хранилища недоступны, не закрывает итоги и не удаляет черновик', async () => {
+    workoutApi.saveWorkoutEntryToApi.mockRejectedValue(new Error('offline'))
+    offlineQueue.enqueueRequest.mockRejectedValue(new Error('IndexedDB unavailable'))
+    const options = makeOptions({ updateHistory: () => false })
+    const { result } = renderHook(() => useWorkoutSave(options))
+    await act(() => result.current.saveWorkoutAndExit())
+    expect(options.clearActiveWorkoutDraft).not.toHaveBeenCalled()
+    expect(options.navigate).not.toHaveBeenCalled()
+    expect(options.setLogs).not.toHaveBeenCalled()
+    expect(options.notify).toHaveBeenCalledOnce()
   })
 
   it('401 — остаётся в очереди, не «отказ»', async () => {
@@ -193,7 +228,7 @@ describe('useWorkoutSave — issue #465: 4xx не уходит в очередь
     await act(async () => { await result.current.saveWorkoutAndExit() })
 
     expect(offlineQueue.enqueueRequest).toHaveBeenCalledTimes(1)
-    expect(notify).toHaveBeenCalledWith('Сохранено локально. Отправим в базу при появлении интернета.')
+    expect(offlineQueue.enqueueRequest.mock.calls[0][0].sync.state).toBe('auth')
   })
 })
 
@@ -209,7 +244,7 @@ describe('исправление отклонённой тренировки (#4
     const { result } = renderHook(() => useWorkoutSave(options))
     await act(() => result.current.saveWorkoutAndExit())
     expect(workoutApi.saveWorkoutEntryToApi).not.toHaveBeenCalled()
-    expect(options.setHistory).not.toHaveBeenCalled()
+    expect(options.updateHistory).not.toHaveBeenCalled()
     expect(options.clearActiveWorkoutDraft).not.toHaveBeenCalled()
     expect(options.notify).toHaveBeenCalled()
   })
@@ -223,7 +258,7 @@ describe('исправление отклонённой тренировки (#4
     await act(() => result.current.saveWorkoutAndExit())
     await act(() => result.current.saveWorkoutAndExit())
     expect(workoutApi.saveWorkoutEntryToApi).toHaveBeenCalledTimes(1)
-    for (const fn of [options.setHistory, options.setLogs, options.clearActiveWorkoutDraft, options.navigate,
+    for (const fn of [options.updateHistory, options.setLogs, options.clearActiveWorkoutDraft, options.navigate,
       options.setReadinessCheckIn, options.setDeviationAnswer, offlineQueue.enqueueRequest]) {
       expect(fn).not.toHaveBeenCalled()
     }
@@ -231,7 +266,7 @@ describe('исправление отклонённой тренировки (#4
     rerender(9)
     await act(() => result.current.saveWorkoutAndExit())
     expect(workoutApi.saveWorkoutEntryToApi).toHaveBeenCalledTimes(2)
-    expect(options.setHistory).toHaveBeenCalledWith([expect.objectContaining({
+    expect(options.saved()).toEqual([expect.objectContaining({
       exercises: [expect.objectContaining({ sets: logs(9).squat.sets })],
     })])
     expect(options.clearActiveWorkoutDraft).toHaveBeenCalledOnce()
@@ -257,8 +292,7 @@ describe('обновление после подтверждённого POST (#
     expect(offlineQueue.enqueueRequest).not.toHaveBeenCalled()
     expect(options.clearActiveWorkoutDraft).toHaveBeenCalledOnce()
     const saved = [expect.objectContaining({ debrief: { qualityScore: 75 } })]
-    expect(options.setHistory).toHaveBeenLastCalledWith(saved)
-    expect(saveHistory).toHaveBeenLastCalledWith(saved)
+    expect(options.saved()).toEqual(saved)
     expect(options.navigate).toHaveBeenCalledWith('home', { allowReviewExit: true })
     expect(options.notify).toHaveBeenCalledOnce()
   })
@@ -275,9 +309,24 @@ describe('обновление после подтверждённого POST (#
     expect(workoutApi.loadWorkoutHistoryFromApi).toHaveBeenCalledTimes(2)
     expect(loadPlannedWorkoutsFromApi).toHaveBeenCalledOnce()
     expect(options.reloadProgramDataForUser).toHaveBeenCalledOnce()
-    expect(options.setHistory).toHaveBeenLastCalledWith([expect.objectContaining({ totalVolume: 123 }), { id: 'previous' }])
+    expect(options.saved()).toEqual([expect.objectContaining({ totalVolume: 123 }), { id: 'previous', sync: { state: 'confirmed' } }])
     expect(workoutApi.saveWorkoutEntryToApi).toHaveBeenCalledOnce()
     expect(offlineQueue.enqueueRequest).not.toHaveBeenCalled()
+  })
+
+  it('сохраняет ожидающую запись при обновлении истории после другого POST', async () => {
+    const pending: WorkoutHistoryEntry = {
+      id: 'pending', userId: 'oleg', workoutDayId: 'a', workoutDayName: 'A',
+      completedAt: new Date(Date.now() - 60_000).toISOString(), totalVolume: 0, exercises: [],
+      sync: { state: 'pending' },
+    }
+    workoutApi.loadWorkoutHistoryFromApi.mockImplementationOnce(async () => [
+      workoutApi.saveWorkoutEntryToApi.mock.calls[0][0],
+    ])
+    const options = makeOptions({ history: [pending] })
+    const { result } = renderHook(() => useWorkoutSave(options))
+    await act(() => result.current.saveWorkoutAndExit())
+    expect(options.saved()).toEqual([expect.objectContaining({ sync: { state: 'confirmed' } }), pending])
   })
 
   it('повторяет чтение календаря и программы независимо от истории', async () => {

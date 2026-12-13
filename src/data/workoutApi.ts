@@ -45,9 +45,12 @@ export type WorkoutSaveResponse = {
 export class WorkoutSaveError extends Error {
   status: number
 
-  constructor(status: number, body: string) {
+  retryAfter?: string | null
+
+  constructor(status: number, body: string, retryAfter?: string | null) {
     super(`API save failed: ${status} ${body}`)
     this.status = status
+    this.retryAfter = retryAfter
   }
 }
 
@@ -56,11 +59,11 @@ export async function saveWorkoutEntryToApi(entry: WorkoutHistoryEntry): Promise
   const response = await apiFetch(`${apiBaseUrl}/api/workout-history`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(entry),
+    body: JSON.stringify({ ...entry, sync: undefined }),
   })
   if (!response.ok) {
-    const body = await response.text()
-    throw new WorkoutSaveError(response.status, body)
+    const body = await response.text().catch(() => '')
+    throw new WorkoutSaveError(response.status, body, response.headers?.get('Retry-After'))
   }
   // Успешный статус уже подтверждает запись. Потеря тела с итогом
   // не должна поставить подтверждённую тренировку в очередь повторно.

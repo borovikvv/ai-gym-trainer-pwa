@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ProgressDashboard } from '../domain/progressDashboard'
+import { syncLabel } from '../domain/workoutSync'
 import { ScreenHeader, SectionList } from './ui'
 import { isProgramApiConfigured } from '../data/programApi'
 import { apiFetch } from '../data/apiAuth'
@@ -381,6 +382,7 @@ export function ProgressScreen({ progressDashboard, activeUserId }: ProgressScre
           ) : recentWorkouts.map((workout) => (
             <div className="history-line" key={workout.id}>
               <b>{workout.title}</b>
+              {workout.sync && <div className="muted">{syncLabel(workout.sync)}</div>}
               <div className="muted">объём {formatKg(workout.volume)} · {workout.note}</div>
             </div>
           ))}

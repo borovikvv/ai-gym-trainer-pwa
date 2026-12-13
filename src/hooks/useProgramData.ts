@@ -9,13 +9,12 @@ import {
   type ProgramData,
 } from '../data/programApi'
 import { loadCachedProgramData, saveCachedProgramData } from '../data/programDataCache'
-import { isSupabaseConfigured, getSupabaseClient } from '../lib/supabaseClient'
-import { loadWorkoutHistoryFromSupabase } from '../data/workoutRepository'
-import { isWorkoutApiConfigured, loadActiveWorkoutDraftFromApi, loadWorkoutHistoryFromApi } from '../data/workoutApi'
-import { buildNextTargets, type ExerciseLog, type WorkoutHistoryEntry } from '../domain/workoutHistory'
+import { loadHistory, useWorkoutHistory } from './useWorkoutHistory'
+import { isWorkoutApiConfigured, loadActiveWorkoutDraftFromApi } from '../data/workoutApi'
+import { buildNextTargets, type ExerciseLog } from '../domain/workoutHistory'
 import { clearLocalActiveWorkoutDraft, closedAt, draftId, loadActiveWorkoutDraft, saveActiveWorkoutDraft } from '../data/workoutDraftStorage'
 
-export const WORKOUT_HISTORY_STORAGE_KEY = 'ai-gym-trainer:v0.1:history'
+export { WORKOUT_HISTORY_STORAGE_KEY, loadHistory, saveHistory } from './useWorkoutHistory'
 export const ACTIVE_USER_STORAGE_KEY = 'ai-gym-trainer:v0.1:active-user'
 
 export type ActiveWorkoutDraft = {
@@ -34,21 +33,6 @@ export type ActiveWorkoutDraft = {
    */
   exercises?: ExercisePlan[]
   savedAt: string
-}
-
-export function loadHistory(): WorkoutHistoryEntry[] {
-  try {
-    const raw = window.localStorage.getItem(WORKOUT_HISTORY_STORAGE_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-export function saveHistory(history: WorkoutHistoryEntry[]) {
-  window.localStorage.setItem(WORKOUT_HISTORY_STORAGE_KEY, JSON.stringify(history))
 }
 
 /**
@@ -148,7 +132,7 @@ export function useProgramData({
     persistActiveUserId(userId)
   }, [])
   const [activeWorkoutDayId, setActiveWorkoutDayId] = useState(initialDraft?.workoutDayId ?? fallbackFirstWorkoutDayId)
-  const [history, setHistory] = useState<WorkoutHistoryEntry[]>(loadHistory)
+  const { history, updateHistory, retryWorkout } = useWorkoutHistory(notify)
   const [plannedWorkouts, setPlannedWorkouts] = useState<PlannedWorkout[]>([])
   const [restoredDraftKey, setRestoredDraftKey] = useState<string | null>(
     initialDraft ? `${initialDraft.userId}:${initialDraft.workoutDayId}` : null,
@@ -253,33 +237,6 @@ export function useProgramData({
   }, [activeUserId, programLoad.status, setActiveExerciseIndex, setLogs, restoreSessionExercises, notify])
 
   useEffect(() => {
-    let cancelled = false
-    const loader = isWorkoutApiConfigured
-      ? loadWorkoutHistoryFromApi()
-      : isSupabaseConfigured
-        ? getSupabaseClient().then((client) => {
-            if (!client) throw new Error('Supabase client unavailable')
-            return loadWorkoutHistoryFromSupabase(client)
-          })
-        : null
-
-    if (!loader) return
-
-    loader
-      .then((remoteHistory) => {
-        if (cancelled) return
-        setHistory(remoteHistory)
-        saveHistory(remoteHistory)
-      })
-      .catch(() => {
-        if (!cancelled) notify('База недоступна, работаем локально')
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [notify])
-
-  useEffect(() => {
     if (!isProgramApiConfigured || !activeUserId) return
     let cancelled = false
     loadPlannedWorkoutsFromApi(activeUserId)
@@ -302,7 +259,8 @@ export function useProgramData({
     activeWorkoutDayId,
     setActiveWorkoutDayId,
     history,
-    setHistory,
+    updateHistory,
+    retryWorkout,
     plannedWorkouts,
     setPlannedWorkouts,
     restoredDraftKey,

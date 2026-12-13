@@ -30,6 +30,7 @@ interface CoachHomePageProps {
   setActiveExerciseIndex: (index: number) => void
   setLogs: (logs: Record<string, ExerciseLog>) => void
   // Callbacks
+  onRetryWorkout: (id: string) => Promise<void>
   onSelectUser: (userId: string) => void
   onNavigate: (screen: Screen) => void
   onStartWorkout: (day?: WorkoutDay) => void
@@ -91,6 +92,7 @@ export function CoachHomePage(props: CoachHomePageProps) {
       extraDayPickerOpen={extraDayPickerOpen}
       coachTodaySummary={hookCoachTodaySummary}
       userHistory={program.userHistory}
+      onRetryWorkout={props.onRetryWorkout}
       nextTargets={program.nextTargets}
       exerciseLibrary={program.exerciseLibrary}
       coachMemory={props.coachMemory}

@@ -124,7 +124,16 @@ export interface PostWorkoutSignalInput {
   responseText: string
 }
 
+// Только локальная история PWA. В POST тренировки не передаётся.
+export interface WorkoutSync {
+  state: 'confirmed' | 'pending' | 'auth' | 'rejected' | 'local'
+  status?: number
+  retryAt?: number
+  respectDelay?: boolean
+}
+
 export interface WorkoutHistoryEntry {
+  sync?: WorkoutSync
   id: string
   userId: string
   workoutDayId: string

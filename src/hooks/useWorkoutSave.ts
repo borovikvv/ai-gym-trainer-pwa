@@ -11,13 +11,13 @@ import {
   type ExerciseLog,
   type WorkoutHistoryEntry,
 } from '../domain/workoutHistory'
-import { isWorkoutApiConfigured, loadWorkoutHistoryFromApi, saveWorkoutEntryToApi, WorkoutSaveError } from '../data/workoutApi'
-import { saveHistory } from './useProgramData'
+import { isWorkoutApiConfigured, loadWorkoutHistoryFromApi, saveWorkoutEntryToApi } from '../data/workoutApi'
+import { failureStatus, queueWorkout, type useWorkoutHistory } from './useWorkoutHistory'
 import { isSupabaseConfigured, getSupabaseClient } from '../lib/supabaseClient'
 import { saveWorkoutEntryToSupabase } from '../data/workoutRepository'
 import { createInitialLogs } from './useWorkoutSession'
 import { loadPlannedWorkoutsFromApi, type PlannedWorkout } from '../data/programApi'
-import { apiAuthHeaders } from '../data/apiAuth'
+import { mergeRemoteHistory } from '../domain/workoutSync'
 
 type UseWorkoutSaveOptions = {
   activeUserId: string
@@ -29,7 +29,7 @@ type UseWorkoutSaveOptions = {
   // Пустой/нетронутый ответ вызывающий передаёт как null (аналог #246).
   postWorkoutSignal?: PostWorkoutSignalInput | null
   history: WorkoutHistoryEntry[]
-  setHistory: Dispatch<SetStateAction<WorkoutHistoryEntry[]>>
+  updateHistory: ReturnType<typeof useWorkoutHistory>['updateHistory']
   setPlannedWorkouts: Dispatch<SetStateAction<PlannedWorkout[]>>
   clearActiveWorkoutDraft: () => void
   reloadProgramDataForUser: (userId: string, toastMessage?: string) => Promise<void>
@@ -61,7 +61,7 @@ export function useWorkoutSave({
   logs,
   postWorkoutSignal,
   history,
-  setHistory,
+  updateHistory,
   setPlannedWorkouts,
   clearActiveWorkoutDraft,
   reloadProgramDataForUser,
@@ -103,11 +103,11 @@ export function useWorkoutSave({
       workoutDayName: activeWorkoutDay.name,
       exercises, logs, readinessCheckIn, postWorkoutSignal, history,
     })
-    const nextHistory = [baseEntry, ...history.filter(item => item.id !== baseEntry.id)]
-    const publishHistory = (entries = nextHistory) => {
-      setHistory(entries)
-      saveHistory(entries)
-    }
+    let nextHistory = history
+    const publishHistory = (entry: WorkoutHistoryEntry) => updateHistory(items => {
+      nextHistory = [entry, ...items.filter(item => item.id !== entry.id)]
+      return nextHistory
+    }, entry.sync?.state === 'local')
 
     savingRef.current = true
     setIsSavingWorkout(true)
@@ -121,29 +121,36 @@ export function useWorkoutSave({
           if (result?.debrief) baseEntry.debrief = result.debrief
           summary = result?.debrief?.summary
         } catch (error) {
-          if (error instanceof WorkoutSaveError && error.status >= 400 && error.status < 500 && error.status !== 401) {
-            if (error.status === 400) rejected.current = input
-            notify(`Тренировка не сохранена (HTTP ${error.status}). Вернитесь к тренировке и проверьте данные.`)
+          const sync = failureStatus(error)
+          if (sync.state === 'rejected') {
+            if (sync.status === 400) rejected.current = input
+            notify(`Тренировка не сохранена (HTTP ${sync.status}). Вернитесь к тренировке и проверьте данные.`)
             return
           }
-          publishHistory()
-          const apiBase = import.meta.env.VITE_API_BASE_URL as string | undefined
-          if (apiBase) {
-            const { enqueueRequest } = await import('../lib/offlineQueue')
-            await enqueueRequest(`${apiBase}/api/workout-history`, 'POST', baseEntry, apiAuthHeaders({ 'Content-Type': 'application/json' }))
+          const queued = await queueWorkout(baseEntry, sync)
+          if (!publishHistory(queued)) {
+            notify('Не удалось сохранить тренировку на устройстве. Не закрывайте итоги, повторите сохранение.')
+            return
           }
-          notify('Сохранено локально. Отправим в базу при появлении интернета.')
+          clearActiveWorkoutDraft()
+          if (queued.sync?.state === 'local') {
+            notify('Тренировка только в истории на этом устройстве. Очередь недоступна, повторите отправку вручную.')
+          } else if (sync.state === 'auth') {
+            notify('Сохранено локально. Войдите снова для отправки тренировки.')
+          } else {
+            notify('Сохранено локально. Тренировка ожидает отправки.')
+          }
         }
         if (saved) {
           clearActiveWorkoutDraft()
-          publishHistory()
+          publishHistory({ ...baseEntry, sync: { state: 'confirmed' } })
           const [remote, calendar, program] = await Promise.all([
             refreshAfterSave(loadWorkoutHistoryFromApi),
             refreshAfterSave(() => loadPlannedWorkoutsFromApi(activeUserId)),
             refreshAfterSave(() => reloadProgramDataForUser(activeUserId)),
           ])
           const upToDate = remote?.some(item => item.id === baseEntry.id)
-          if (remote && upToDate) publishHistory(remote)
+          if (remote && upToDate) updateHistory(items => mergeRemoteHistory(remote, items, nextHistory))
           if (calendar) setPlannedWorkouts(calendar)
           const confirmation = summary ? `Тренировка сохранена. ${summary}` : 'Тренировка сохранена в базе'
           notify(!upToDate || !calendar || program === null
@@ -151,7 +158,7 @@ export function useWorkoutSave({
             : confirmation)
         }
       } else {
-        publishHistory()
+        publishHistory(baseEntry)
         if (isSupabaseConfigured) {
           try {
             const client = await getSupabaseClient()
