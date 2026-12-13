@@ -66,6 +66,10 @@ export function WorkoutReviewScreen({
         )}
       </div>
 
+      {qualityScore > 0 && (
+        <p className="muted">Оценка качества предварительная. После сохранения тренер учтёт выполнение плана.</p>
+      )}
+
       {/* Issue #125: «По упражнениям» — progression summary with marks */}
       {progressionSummary.length > 0 && (
         <div className="review-section">

@@ -1,3 +1,4 @@
+import { buildWorkoutDebrief } from '../domain/workoutDebrief'
 import type { CompletedExerciseHistory, WorkoutHistoryEntry } from '../domain/workoutHistory'
 import type { WorkoutSetInput } from '../domain/progression'
 
@@ -24,6 +25,7 @@ export type SupabaseWorkoutRow = {
   workout_day_name: string
   completed_at: string
   total_volume: number
+  quality_score?: number | null
   readiness_check_in?: WorkoutHistoryEntry['readinessCheckIn'] | null
   workout_sets?: Array<{
     exercise_id: string
@@ -140,7 +142,7 @@ export function mapSupabaseWorkoutRows(rows: SupabaseWorkoutRow[]): WorkoutHisto
       }
     })
 
-    return {
+    const entry: WorkoutHistoryEntry = {
       id: row.id,
       userId: row.user_id,
       workoutDayId: row.workout_day_id,
@@ -150,6 +152,10 @@ export function mapSupabaseWorkoutRows(rows: SupabaseWorkoutRow[]): WorkoutHisto
       readinessCheckIn: row.readiness_check_in ?? null,
       exercises,
     }
+    // Для этой сессии план на клиенте уже недоступен. Не пересчитываем
+    // подтверждённую оценку только по факту выполненных подходов.
+    if (row.quality_score != null) entry.debrief = buildWorkoutDebrief(entry, row.quality_score)
+    return entry
   })
 }
 

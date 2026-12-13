@@ -130,3 +130,12 @@ describe('Supabase workout repository', () => {
     ])
   })
 })
+
+it.each([75, 0])('при чтении истории сохраняет серверную оценку %i (#496)', quality_score => {
+  const [entry] = mapSupabaseWorkoutRows([{
+    id: 's', user_id: 'u', workout_day_id: 'd', workout_day_name: 'День',
+    completed_at: new Date().toISOString(), total_volume: 400, quality_score,
+    workout_sets: [{ exercise_id: 'bench', set_index: 1, weight: 50, reps: 8, rpe: 8, completed: true, pain: false }],
+  }])
+  expect(entry.debrief?.qualityScore).toBe(quality_score)
+})

@@ -154,7 +154,7 @@ export async function loadWorkoutHistory(client: DbClient, allowedUserIds: strin
     ...row,
     completed_at: (row.completed_at as Date)?.toISOString?.() ?? row.completed_at,
     total_volume: Number(row.total_volume),
-    quality_score: row.quality_score ? Number(row.quality_score) : null,
+    quality_score: row.quality_score == null ? null : Number(row.quality_score),
     workout_sets: (setsBySession.get(String(row.id)) ?? []).map(normalizeSet),
     progression_events: (progressionsBySession.get(String(row.id)) ?? []).map(normalizeProgression),
   })) as unknown as WorkoutHistoryEntry[]
@@ -162,6 +162,13 @@ export async function loadWorkoutHistory(client: DbClient, allowedUserIds: strin
 
 export async function saveWorkoutHistoryEntry(client: DbClient, entry: WorkoutHistoryEntryInput): Promise<{ debrief: ReturnType<typeof buildWorkoutDebrief>; sanitizedEntry: SanitizedEntry; painLog: PainLog | null }> {
   const sanitizedEntry = sanitizeWorkoutHistoryEntry(entry) as SanitizedEntry
+  // #496. Клиент считает предварительный итог без плана. Для записи в БД,
+  // ответа и последующего анализа используем один расчёт по данным сервера.
+  await attachPlannedPrescriptions(client, sanitizedEntry)
+  const debrief = buildWorkoutDebrief(sanitizedEntry as unknown as Parameters<typeof buildWorkoutDebrief>[0])
+  sanitizedEntry.qualityScore = debrief.qualityScore
+  sanitizedEntry.debrief = debrief
+
   // Issue #163: build pain_log from exercises with pain details
   const painLog = buildPainLog(entry.exercises ?? [])
   // Issue #419: разбор ответа атлета в типизированный сигнал. null/пустой
@@ -225,26 +232,6 @@ export async function saveWorkoutHistoryEntry(client: DbClient, entry: WorkoutHi
     )
   }
 
-  // Issue #162: подмешиваем предписания плана до расчёта дебрифа — оценка
-  // качества опирается на выполнение плана (подходы и повторы против
-  // предписанных), а не только на самоотчёт RPE. Не нашли план — счёт
-  // считается по усилию, как и раньше.
-  await attachPlannedPrescriptions(client, sanitizedEntry)
-
-  const debrief = (sanitizedEntry.debrief ?? buildWorkoutDebrief(sanitizedEntry as unknown as Parameters<typeof buildWorkoutDebrief>[0])) as ReturnType<typeof buildWorkoutDebrief>
-  sanitizedEntry.qualityScore = debrief.qualityScore
-  // Issue #408: передаём готовый дебриф в фоновую цепочку тренера через
-  // sanitizedEntry — отдельного аргумента в runPostWorkoutCoachChain нет.
-  sanitizedEntry.debrief = debrief
-  // Дебриф считается ПОСЛЕ insert выше — без этого UPDATE колонка
-  // quality_score оставалась NULL у всех сессий (история и readiness по
-  // качеству прошлой тренировки не работали).
-  if (Number.isFinite(Number(debrief.qualityScore))) {
-    await client.query(
-      `update public.workout_sessions set quality_score = $2 where id = $1`,
-      [sanitizedEntry.id, debrief.qualityScore],
-    )
-  }
   await saveWorkoutDebriefRecommendation(client, sanitizedEntry as unknown as Parameters<typeof saveWorkoutDebriefRecommendation>[1], debrief)
   await markPlannedWorkoutCompleted(client, sanitizedEntry)
   // В одной транзакции с сессией. Даже если клиент потерял ответ и не смог
@@ -520,6 +507,7 @@ export function sanitizeWorkoutHistoryEntry(entry: WorkoutHistoryEntryInput): Wo
       const volume = roundGuardrailNumber(sets.reduce((sum, set) => sum + set.weight * set.reps, 0))
       return {
         ...exercise,
+        planned: null, // Назначение берём только из плана в БД.
         pain: Boolean(exercise.pain),
         sets,
         volume,
