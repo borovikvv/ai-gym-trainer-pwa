@@ -26,7 +26,7 @@ import { computeSessionWeightDeviation } from '../../src/domain/weightAdherence.
 // Issue #268: чистый отдых — начало текущего подхода минус конец предыдущего
 import { computeNetRestSeconds } from '../../src/domain/workoutHistory.js'
 // Issue #419: разбор ответа атлета на вопрос после тренировки в типизированный сигнал
-import { buildPostWorkoutSignal } from '../postWorkoutSignal.js'
+import { buildPostWorkoutSignal, type PostWorkoutSignal } from '../postWorkoutSignal.js'
 import type { TrainingRecordChange } from '../coachTrainingRecord.js'
 
 interface WorkoutSetInput {
@@ -160,7 +160,39 @@ export async function loadWorkoutHistory(client: DbClient, allowedUserIds: strin
   })) as unknown as WorkoutHistoryEntry[]
 }
 
-export async function saveWorkoutHistoryEntry(client: DbClient, entry: WorkoutHistoryEntryInput): Promise<{ debrief: ReturnType<typeof buildWorkoutDebrief>; sanitizedEntry: SanitizedEntry; painLog: PainLog | null }> {
+type SaveResult = { debrief: ReturnType<typeof buildWorkoutDebrief> } & (
+  | { replayed: true }
+  | { replayed: false; correction: boolean; sanitizedEntry: SanitizedEntry; painLog: PainLog | null }
+)
+
+// Вызывается внутри транзакции POST. Блокируем ID до первого обращения к
+// модели, в том числе когда строки сессии ещё нет. Отдельный SELECT после
+// ожидания видит COMMIT победителя при READ COMMITTED.
+export async function saveWorkoutHistoryEntry(client: DbClient, entry: WorkoutHistoryEntryInput): Promise<SaveResult> {
+  const lock = await client.query(
+    `select pg_advisory_xact_lock(hashtext('workout-history'), hashtext($1)),
+            sha256(convert_to(($2::jsonb - array['completedAt','debrief','qualityScore','totalVolume','sync'])::text,
+                              'UTF8')) as fingerprint`,
+    [entry.id, entry],
+  )
+  // jsonb нормализует порядок ключей. Время попытки (#421) и клиентские
+  // расчёты (#496) не меняют версию, порядок подходов и ответ атлета меняют.
+  const fingerprint = lock.rows[0]?.fingerprint
+  const { rows: [previous] } = await client.query(
+    `select s.user_id, s.workout_day_id, s.post_workout_signal, r.debrief,
+            exists (select from public.workout_save_receipts where session_id = s.id) as versioned
+     from public.workout_sessions s
+     left join public.workout_save_receipts r on r.session_id = s.id and r.fingerprint = $2
+     where s.id = $1`,
+    [entry.id, fingerprint],
+  )
+  if (previous && (previous.user_id !== entry.userId || previous.workout_day_id !== entry.workoutDayId)) {
+    throw Object.assign(new Error('Workout ID belongs to another user or day'), { statusCode: 409 })
+  }
+  if (previous?.debrief) {
+    return { replayed: true, debrief: previous.debrief as SaveResult['debrief'] }
+  }
+
   const sanitizedEntry = sanitizeWorkoutHistoryEntry(entry) as SanitizedEntry
   // #496. Клиент считает предварительный итог без плана. Для записи в БД,
   // ответа и последующего анализа используем один расчёт по данным сервера.
@@ -173,7 +205,10 @@ export async function saveWorkoutHistoryEntry(client: DbClient, entry: WorkoutHi
   const painLog = buildPainLog(entry.exercises ?? [])
   // Issue #419: разбор ответа атлета в типизированный сигнал. null/пустой
   // ответ → null, LLM не вызывается (см. buildPostWorkoutSignal).
-  const postWorkoutSignal = await buildPostWorkoutSignal(entry.postWorkoutSignal ?? null)
+  const postWorkoutSignal = await buildPostWorkoutSignal(
+    entry.postWorkoutSignal,
+    previous?.post_workout_signal as PostWorkoutSignal | null | undefined,
+  )
   await client.query(
     `insert into public.workout_sessions (id, user_id, workout_day_id, workout_day_name, completed_at, total_volume, readiness_check_in, quality_score, user_rating, pain_log, post_workout_signal, source)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pwa-api')
@@ -232,6 +267,12 @@ export async function saveWorkoutHistoryEntry(client: DbClient, entry: WorkoutHi
     )
   }
 
+  if (previous) {
+    await client.query(
+      `delete from public.recommendations where session_id = $1 and recommendation_type = 'post_workout_debrief'`,
+      [entry.id],
+    )
+  }
   await saveWorkoutDebriefRecommendation(client, sanitizedEntry as unknown as Parameters<typeof saveWorkoutDebriefRecommendation>[1], debrief)
   await markPlannedWorkoutCompleted(client, sanitizedEntry)
   // В одной транзакции с сессией. Даже если клиент потерял ответ и не смог
@@ -240,7 +281,11 @@ export async function saveWorkoutHistoryEntry(client: DbClient, entry: WorkoutHi
     await closeDraft(client, sanitizedEntry.userId, sanitizedEntry.workoutDayId, sanitizedEntry.completedAt)
   }
 
-  return { debrief, sanitizedEntry, painLog }
+  await client.query(
+    `insert into public.workout_save_receipts (session_id, fingerprint, debrief) values ($1,$2,$3)`,
+    [entry.id, fingerprint, debrief],
+  )
+  return { replayed: false, correction: Boolean(previous?.versioned), debrief, sanitizedEntry, painLog }
 }
 
 // Issue #408: тяжёлая цепочка тренера (планирование, каскад, обучающая запись,

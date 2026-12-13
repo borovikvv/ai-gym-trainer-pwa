@@ -66,7 +66,10 @@ const SYSTEM_PROMPT = [
  * не вызывается. При сбое LLM возвращает сигнал со служебным типом "unparsed",
  * сохраняя текст ответа и поля триггера.
  */
-export async function buildPostWorkoutSignal(input: PostWorkoutSignalInput | null | undefined): Promise<PostWorkoutSignal | null> {
+export async function buildPostWorkoutSignal(
+  input: PostWorkoutSignalInput | null | undefined,
+  previous?: PostWorkoutSignal | null,
+): Promise<PostWorkoutSignal | null> {
   if (!input) return null
   const responseText = String(input.responseText ?? '').trim()
   if (responseText === '') return null
@@ -78,6 +81,10 @@ export async function buildPostWorkoutSignal(input: PostWorkoutSignalInput | nul
     actualWeight: input.actualWeight,
     deviation: input.deviation,
   }
+
+  // #503. Модель видит только текст. При правке веса обновляем сам
+  // триггер, сохраняя исходный разбор и его время, в том числе у старых сессий.
+  if (previous?.responseText === responseText) return { ...previous, trigger }
 
   const classification = await requestLlmJson<ClassificationPayload>({
     tier: 'fast',
