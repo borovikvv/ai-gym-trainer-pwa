@@ -1,6 +1,8 @@
 import type { UserProfile, WorkoutDay  } from '../../shared/types'
 import type { CoachMemory, CoachState, MesocycleState, PlannedWorkout } from '../data/programApi'
 import type { WorkoutHistoryEntry } from '../domain/workoutHistory'
+import { syncLabel, unconfirmed } from '../domain/workoutSync'
+import { redirectToAuthPortal } from '../data/authRedirect'
 import { estimateWorkoutMinutes } from '../domain/workoutReadiness'
 import { visibleActionablePlannedWorkouts } from '../domain/plannedWorkoutStatus'
 import { HeroStatus, MetricPair, ProfileMenu, ScreenHeader, SectionList } from './ui'
@@ -79,6 +81,7 @@ type CoachHomeProps = {
   extraDayPickerOpen: boolean
   coachTodaySummary: string
   userHistory: WorkoutHistoryEntry[]
+  onRetryWorkout?: (id: string) => Promise<void>
   nextTargets: Record<string, number>
   // Фаза 2: полная библиотека упражнений для визарда целей — цель можно
   // поставить на любое упражнение, не только на те, что сейчас в программе
@@ -149,6 +152,7 @@ export function CoachHome({
   coachTodaySummary: _coachTodaySummary,
   activeUser: _activeUser,
   userHistory,
+  onRetryWorkout,
   nextTargets,
   exerciseLibrary = [],
   coachMemory,
@@ -262,7 +266,9 @@ export function CoachHome({
   }
 
   // Детали завершённой тренировки (bottom-sheet)
-  const [historyDetail, setHistoryDetail] = useState<WorkoutHistoryEntry | null>(null)
+  const [historyId, setHistoryId] = useState<string | null>(null)
+  const historyDetail = userHistory.find(entry => entry.id === historyId)
+  const [retrying, setRetrying] = useState(false)
 
   // Фаза 2Б: баннер «план пересобран» после пропущенной тренировки.
   // Показывается, пока пользователь его не закроет (ключ = id пропущенных).
@@ -473,12 +479,17 @@ export function CoachHome({
       {userHistory.length > 0 && (
         <SectionList title="История">
           <div className="review-card" data-testid="history-section">
-            {userHistory.slice(0, 3).map((workout) => (
-              <button key={workout.id} className="review-card__row" type="button" data-testid="history-entry" onClick={() => setHistoryDetail(workout)}>
-                <span className="review-card__dot review-card__dot--low" aria-hidden="true" />
+            {userHistory.filter((item, index) => index < 3 || unconfirmed(item)).map((workout) => (
+              <button key={workout.id} className="review-card__row" type="button" data-testid="history-entry" onClick={() => setHistoryId(workout.id)}>
+                <span className={`review-card__dot review-card__dot--${!unconfirmed(workout) ? 'low' : workout.sync?.state === 'pending' ? 'medium' : 'high'}`} aria-hidden="true" />
                 <div className="review-card__body">
                   <div className="review-card__title">{workout.workoutDayName}</div>
                   <div className="review-card__meta">{workout.completedAt.slice(8, 10)}.{workout.completedAt.slice(5, 7)} · {Math.round(workout.totalVolume)} кг</div>
+                  {workout.sync && (
+                    <div className="review-card__meta" data-testid="history-sync" data-state={workout.sync.state}>
+                      {syncLabel(workout.sync)}
+                    </div>
+                  )}
                 </div>
                 <span className="review-card__arrow" aria-hidden="true">›</span>
               </button>
@@ -489,7 +500,7 @@ export function CoachHome({
 
       {/* Bottom-sheet деталей завершённой тренировки */}
       {historyDetail && (
-        <div className="review-sheet-overlay" onClick={() => setHistoryDetail(null)}>
+        <div className="review-sheet-overlay" onClick={() => setHistoryId(null)}>
           <div className="review-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="review-sheet__grabber" />
             <div className="review-sheet__header">
@@ -497,10 +508,15 @@ export function CoachHome({
                 <div className="review-sheet__kicker">{historyDetail.completedAt.slice(8, 10)}.{historyDetail.completedAt.slice(5, 7)}</div>
                 <div className="review-sheet__title">{historyDetail.workoutDayName}</div>
               </div>
-              <button className="review-sheet__close" onClick={() => setHistoryDetail(null)} aria-label="Закрыть">
+              <button className="review-sheet__close" onClick={() => setHistoryId(null)} aria-label="Закрыть">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
               </button>
             </div>
+            {historyDetail.sync && (
+              <div className="review-sheet__body" role="status" data-testid="history-detail-sync" data-state={historyDetail.sync.state}>
+                {syncLabel(historyDetail.sync)}
+              </div>
+            )}
             <div className="history-detail__list">
               {historyDetail.exercises.map((ex, i) => (
                 <div key={i} className="history-detail__exercise">
@@ -518,7 +534,21 @@ export function CoachHome({
                 <span>{Math.round(historyDetail.totalVolume)} кг</span>
               </div>
             </div>
-            <button className="primary review-sheet__done" type="button" onClick={() => setHistoryDetail(null)}>Закрыть</button>
+            {historyDetail.sync?.status === 401 && (
+              <button className="secondary wide review-sheet__done" type="button" onClick={redirectToAuthPortal}>Войти</button>
+            )}
+            {unconfirmed(historyDetail) && onRetryWorkout && (
+              <button
+                className="secondary wide review-sheet__done" type="button" data-testid="history-retry" disabled={retrying}
+                onClick={async () => {
+                  setRetrying(true)
+                  try { await onRetryWorkout(historyDetail.id) } finally { setRetrying(false) }
+                }}
+              >
+                {retrying ? 'Отправляем…' : 'Повторить отправку'}
+              </button>
+            )}
+            <button className="primary review-sheet__done" type="button" onClick={() => setHistoryId(null)}>Закрыть</button>
           </div>
         </div>
       )}

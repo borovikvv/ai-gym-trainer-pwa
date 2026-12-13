@@ -289,3 +289,24 @@ describe('MesocycleCard', () => {
     expect(screen.queryByText(/Ожидание/)).not.toBeInTheDocument()
   })
 })
+
+it('показывает старую неотправленную сессию и обновляет её статус в открытой карточке (#502)', async () => {
+  const confirmed = ['a', 'b', 'c', 'd'].map(id => ({
+    id, userId: user.id, workoutDayId: 'day-a', workoutDayName: 'A',
+    completedAt: new Date().toISOString(), totalVolume: 0, exercises: [],
+    sync: { state: 'confirmed' as const },
+  }))
+  const history = [...confirmed.slice(0, 3), { ...confirmed[3], sync: { state: 'local' as const } }]
+  const retry = vi.fn().mockResolvedValue(undefined)
+  const { rerender } = render(<CoachHome {...baseProps} userHistory={history} onRetryWorkout={retry} />)
+  const rows = screen.getAllByTestId('history-entry')
+  expect(rows).toHaveLength(4)
+  expect(screen.getAllByTestId('history-sync')[3]).toHaveAttribute('data-state', 'local')
+  await userEvent.click(rows[3])
+  await userEvent.click(screen.getByTestId('history-retry'))
+  expect(retry).toHaveBeenCalledWith('d')
+  rerender(<CoachHome {...baseProps} userHistory={confirmed} onRetryWorkout={retry} />)
+  expect(screen.getByTestId('history-detail-sync')).toHaveAttribute('data-state', 'confirmed')
+  expect(screen.queryByTestId('history-retry')).toBeNull()
+  expect(screen.getAllByTestId('history-entry')).toHaveLength(3)
+})

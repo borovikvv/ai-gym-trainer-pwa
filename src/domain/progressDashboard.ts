@@ -36,6 +36,7 @@ export type ProgressDashboard = {
     note: string
   }>
   recentWorkouts: Array<{
+    sync?: WorkoutHistoryEntry['sync']
     id: string
     title: string
     volume: number
@@ -115,6 +116,7 @@ export function buildProgressDashboard(input: {
 
   const recentWorkouts = sortedHistory.slice(0, 5).map((workout) => ({
     id: workout.id,
+    sync: workout.sync,
     title: `${formatShortDate(workout.completedAt)} · ${workout.workoutDayName}`,
     volume: workout.totalVolume,
     note: workoutNote(workout),
