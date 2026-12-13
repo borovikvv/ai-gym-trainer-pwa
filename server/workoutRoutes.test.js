@@ -132,13 +132,19 @@ describe('POST /workout-history — валидация тела (#326)', () => {
     expect(saveWorkoutHistoryEntry).not.toHaveBeenCalled()
   })
 
+  it('отклоняет пустой план до записи сессии и отметки выполнения (#501)', async () => {
+    const req = { body: { userId: 'vyacheslav', workoutDayId: 'day-1', exercises: [] } }
+    await expect(invokeHandler(routeHandler(), req)).rejects.toMatchObject({ statusCode: 400 })
+    expect(saveWorkoutHistoryEntry).not.toHaveBeenCalled()
+  })
+
   it('сохраняет валидное тело и отвечает 201', async () => {
     const query = vi.fn().mockResolvedValue({ rows: [] })
     vi.mocked(pool.connect).mockResolvedValue({ query, release: vi.fn() })
     vi.mocked(saveWorkoutHistoryEntry).mockResolvedValue({ debrief: null, sanitizedEntry: {}, painLog: null })
     vi.mocked(runMemoryReflection).mockResolvedValue(undefined)
 
-    const req = { body: { userId: 'vyacheslav', workoutDayId: 'day-1', exercises: [] } }
+    const req = { body: { userId: 'vyacheslav', workoutDayId: 'day-1', exercises: [{ exerciseId: 'squat', sets: [{ weight: 20, reps: 8, rpe: 7 }] }] } }
     const res = await invokeHandler(routeHandler(), req)
 
     expect(saveWorkoutHistoryEntry).toHaveBeenCalledTimes(1)
@@ -174,7 +180,7 @@ describe('POST /workout-history — фоновая цепочка тренера
   }
 
   function validRequest() {
-    return { body: { id: 'session-1', userId: 'vyacheslav', workoutDayId: 'day-1', exercises: [] } }
+    return { body: { id: 'session-1', userId: 'vyacheslav', workoutDayId: 'day-1', exercises: [{ exerciseId: 'squat', sets: [{ weight: 20, reps: 8, rpe: 7 }] }] } }
   }
 
   it('запускает runPostWorkoutCoachChain, когда claim выигран', async () => {

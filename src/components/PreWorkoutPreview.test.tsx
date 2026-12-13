@@ -53,6 +53,7 @@ function renderPreview(overrides: Partial<ComponentProps<typeof PreWorkoutPrevie
     onReadinessCheckInChange: vi.fn(),
     onBack: vi.fn(),
     onBegin: vi.fn(),
+    onOpenCalendar: vi.fn(),
     estimateWorkoutMinutes,
     formatWeight,
     exerciseLibrary: [],

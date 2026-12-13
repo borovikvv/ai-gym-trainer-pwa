@@ -87,7 +87,7 @@ describe('markSetStarted — начало подхода (#268)', () => {
   it('не перезаписывает уже стоящий startedAt (идемпотентность)', async () => {
     const setLogs = vi.fn()
     const options = makeOptions(setLogs)
-    options.activeLog.sets[0] = { ...options.activeLog.sets[0], startedAt: '2026-07-29T12:00:00.000Z' }
+    options.logs[bench.id].sets[0] = { ...options.logs[bench.id].sets[0], startedAt: '2026-07-29T12:00:00.000Z' }
     const { result } = renderHook(() => useWorkoutSetActions(options))
 
     await act(async () => { result.current.markSetStarted(0) })
@@ -165,6 +165,16 @@ describe('replaceNextExerciseInCurrentWorkout — лог старого упра
       clearActiveWorkoutDraft: vi.fn(),
     } as unknown as Parameters<typeof useWorkoutNavigation>[0]
   }
+
+  it('не создаёт черновик и не переходит в зал с пустым планом (#501)', () => {
+    const options = makeNavigationOptions(vi.fn(), vi.fn())
+    options.previewWorkoutDay = { ...workoutDay, exercises: [] }
+    const { result } = renderHook(() => useWorkoutNavigation(options))
+    act(() => result.current.beginPreparedWorkout())
+    expect(options.persistWorkoutDraft).not.toHaveBeenCalled()
+    expect(options.setActiveSessionWorkoutDay).not.toHaveBeenCalled()
+    expect(options.navigate).not.toHaveBeenCalled()
+  })
 
   it('удаляет лог заменяемого упражнения и заводит лог замены', () => {
     const setLogs = vi.fn()

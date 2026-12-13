@@ -68,7 +68,7 @@ export function useWorkoutSave({
   const rejected = useRef<string | null>(null)
 
   async function saveWorkoutAndExit() {
-    if (savingRef.current) return
+    if (savingRef.current || !activeWorkoutDay.exercises.length) return
     const exercises = exercisesForReview(activeWorkoutDay.exercises, activeExerciseIndex, logs)
     for (const exercise of exercises) {
       const bad = logs[exercise.id]?.sets.findIndex(set =>

@@ -48,7 +48,7 @@ export const workoutHistoryEntrySchema = z
     debrief: z.unknown().nullable().optional(),
     qualityScore: z.number().nullable().optional(),
     userRating: z.number().nullable().optional(),
-    exercises: z.array(exerciseEntrySchema).optional(),
+    exercises: z.array(exerciseEntrySchema).min(1),
   })
   .passthrough()
 

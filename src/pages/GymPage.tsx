@@ -75,6 +75,7 @@ interface GymPageProps {
   onReplaceCurrentExercise: (replacement: ExercisePlan) => void
   onReplaceNextExercise: (exercise: ExercisePlan) => void
   onReplacePreviewExercise: (exerciseId: string, replacement: ExercisePlan) => void
+  onRestoreSkipped?: () => void
   onSkipPreviewExercise: (exerciseId: string) => void
   onAcceptCoachDecision: (recommendation: NextSetHint) => void
   onGoToNextExercise: () => void
@@ -135,6 +136,15 @@ export function GymPage(props: GymPageProps) {
     )
     : null
 
+  if (screen !== 'preview' && !props.activeExercise) {
+    return (
+      <section className="screen active">
+        <p role="status">В тренировке нет упражнений.</p>
+        <button className="primary" onClick={() => onNavigate('plan', { allowReviewExit: true })}>Открыть календарь</button>
+      </section>
+    )
+  }
+
   return (
     <>
       {screen === 'preview' && (
@@ -153,6 +163,8 @@ export function GymPage(props: GymPageProps) {
           exerciseLibrary={program.exerciseLibrary}
           onReplacePreviewExercise={props.onReplacePreviewExercise}
           onSkipPreviewExercise={props.onSkipPreviewExercise}
+          onRestoreSkipped={props.onRestoreSkipped}
+          onOpenCalendar={() => onNavigate('plan')}
         />
       )}
 
@@ -225,16 +237,16 @@ export function GymPage(props: GymPageProps) {
         />
       )}
 
-      {exerciseGuideOpen && (
+      {exerciseGuideOpen && props.activeExercise && (
         <ExerciseGuideModal
-          exercise={props.activeExercise as ExercisePlan}
+          exercise={props.activeExercise}
           onClose={() => setExerciseGuideOpen(false)}
         />
       )}
 
-      {sheetOpen && (
+      {sheetOpen && props.activeExercise && (
         <ReplacementSheet
-          exercise={props.activeExercise as ExercisePlan}
+          exercise={props.activeExercise}
           exerciseLibrary={program.exerciseLibrary}
           onClose={() => setSheetOpen(false)}
           onChooseReplacement={(replacement: ExercisePlan) => {

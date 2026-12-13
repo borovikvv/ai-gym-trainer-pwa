@@ -13,8 +13,8 @@ import type { NextSetHint } from '../components/gymTypes'
 
 type UseCoachRecommendationsParams = {
   activeUserId: string
-  activeExercise: ExercisePlan
-  activeLog: ExerciseLog
+  activeExercise: ExercisePlan | undefined
+  activeLog: ExerciseLog | undefined
   activeWorkoutDayExercises?: ExercisePlan[]
   activeExerciseIndex?: number
   exerciseLibrary?: ExercisePlan[]
@@ -52,7 +52,7 @@ export function useCoachRecommendations({
   const nextSetAbortRef = useRef<AbortController | null>(null)
 
   const getLocalNextSetRecommendation = useCallback(
-    (completedSets: WorkoutSetInput[]) => recommendNextSet({
+    (completedSets: WorkoutSetInput[]) => activeExercise ? recommendNextSet({
       completedSets,
       repMin: activeExercise.repMin,
       repMax: activeExercise.repMax,
@@ -61,16 +61,16 @@ export function useCoachRecommendations({
       // снижала противовес после отказного подхода, то есть делала тяжелее.
       exerciseName: activeExercise.name,
       weightDirection: activeExercise.weightDirection,
-    }),
-    [activeExercise.repMin, activeExercise.repMax, activeExercise.weightStep, activeExercise.name, activeExercise.weightDirection],
+    }) : null,
+    [activeExercise],
   )
 
   const localNextSetRecommendation = useMemo(
-    () => getLocalNextSetRecommendation(activeLog.sets.filter((set) => set.completed)),
-    [activeLog.sets, getLocalNextSetRecommendation],
+    () => getLocalNextSetRecommendation(activeLog?.sets.filter((set) => set.completed) ?? []),
+    [activeLog?.sets, getLocalNextSetRecommendation],
   )
 
-  const visibleNextSetRecommendation = coachNextSetHint ?? (localNextSetRecommendation
+  const visibleNextSetRecommendation = !activeExercise ? null : coachNextSetHint ?? (localNextSetRecommendation
     ? {
         weight: localNextSetRecommendation.weight,
         reps: localNextSetRecommendation.reps,
@@ -82,7 +82,7 @@ export function useCoachRecommendations({
 
   const requestServerNextSet = useCallback(
     async ({ completedSets, remainingSets, pain }: RequestServerNextSetParams) => {
-      if (!apiConfigured) return null
+      if (!apiConfigured || !activeExercise) return null
       // Отменяем предыдущий висящий запрос — его ответ уже устарел.
       nextSetAbortRef.current?.abort()
       const abortController = new AbortController()
@@ -158,14 +158,7 @@ export function useCoachRecommendations({
     },
     [
       activeUserId,
-      activeExercise.id,
-      activeExercise.name,
-      activeExercise.muscleGroup,
-      activeExercise.repMin,
-      activeExercise.repMax,
-      activeExercise.targetWeight,
-      activeExercise.weightStep,
-      activeExercise.restSeconds,
+      activeExercise,
       activeWorkoutDayExercises,
       activeExerciseIndex,
       exerciseLibrary,
@@ -178,7 +171,7 @@ export function useCoachRecommendations({
 
   const requestLiveStrategy = useCallback(
     async ({ completedSets, remainingSets, pain }: RequestLiveStrategyParams) => {
-      if (!apiConfigured) return null
+      if (!apiConfigured || !activeExercise) return null
       const decision = await requestCoachLiveStrategyFromApi({
         userId: activeUserId,
         exercise: {
@@ -226,14 +219,7 @@ export function useCoachRecommendations({
     },
     [
       activeUserId,
-      activeExercise.id,
-      activeExercise.name,
-      activeExercise.muscleGroup,
-      activeExercise.repMin,
-      activeExercise.repMax,
-      activeExercise.targetWeight,
-      activeExercise.weightStep,
-      activeExercise.restSeconds,
+      activeExercise,
       activeWorkoutDayExercises,
       activeExerciseIndex,
       exerciseLibrary,
