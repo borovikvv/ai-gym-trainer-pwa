@@ -7,10 +7,12 @@ import { cascadeRegenerateFutureWorkouts } from './services/plannedWorkoutServic
 import { buildGeneratedPlannedWorkout } from './plannedWorkoutGenerator.js'
 
 vi.mock('./plannedWorkoutGenerator.js', () => ({ buildGeneratedPlannedWorkout: vi.fn() }))
-vi.mock('./services/programService.js', () => ({
-  loadUserProfile: async () => ({ userId: 'u' }),
-  loadUserWorkoutDays: async () => [], loadExerciseLibrary: async () => [],
-  loadRecentHistory: async () => [], loadLatestAppliedAddDeload: async () => null,
+vi.mock('./services/programService.js', async importOriginal => ({
+  ...await importOriginal(),
+  loadCoachInputs: vi.fn().mockResolvedValue({
+    profile: { userId: 'u', workoutsPerWeek: 3 }, workoutDays: [], exerciseLibrary: [],
+    history: [], coachDecisionLogs: [], volumeLandmarkOverrides: {}, latestAppliedAddDeloadAt: null,
+  }),
   loadPullUpEligibility: async () => ({}),
 }))
 vi.mock('./weeklyVolumeTargets.js', () => ({ loadWeeklyVolumeStatus: async () => ({}), formatWeeklyVolumeForPrompt: () => '' }))

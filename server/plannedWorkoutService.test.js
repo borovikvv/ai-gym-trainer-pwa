@@ -5,7 +5,7 @@ import {
   formatPlannedExerciseGoal,
   regeneratePlannedWorkout,
 } from './services/plannedWorkoutService.js'
-import { nextPlannedDatesFromProfile } from './utils.js'
+import { dateToDateOnly, nextPlannedDatesFromProfile } from './utils.js'
 
 describe('planned workout service formatting', () => {
   it('keeps planned exercise goal compact instead of showing internal reason text', () => {
@@ -40,7 +40,7 @@ describe('nextPlannedDatesFromProfile — не возвращает сегодн
   it('не включает сегодняшнюю дату когда сегодня тренировочный день', () => {
     const today = new Date()
     const weekday = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'][today.getDay()]
-    const todayIso = today.toISOString().slice(0, 10)
+    const todayIso = dateToDateOnly(today)
     const profile = {
       trainingDays: [weekday],
       workoutsPerWeek: 3,
@@ -59,7 +59,7 @@ describe('nextPlannedDatesFromProfile — включает сегодня при
   it('включает сегодняшнюю дату когда includeToday=true и сегодня тренировочный день', () => {
     const today = new Date()
     const weekday = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'][today.getDay()]
-    const todayIso = today.toISOString().slice(0, 10)
+    const todayIso = dateToDateOnly(today)
     const profile = {
       trainingDays: [weekday],
       workoutsPerWeek: 3,

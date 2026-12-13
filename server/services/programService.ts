@@ -456,7 +456,9 @@ export async function loadCoachStateForUser(client: DbClient, userId: string, no
   return coachState
 }
 
-export async function loadCoachMemoryForUser(client: DbClient, userId: string, now: Date = new Date(), sessionHistory?: WorkoutHistoryEntry[]) {
+// Для будущего дня календаря нужны те же входные данные, но без записи
+// текущих целей, адаптации объёма или закрытия недель.
+export async function loadCoachInputs(client: DbClient, userId: string, sessionHistory?: WorkoutHistoryEntry[]) {
   const [profile, workoutDays, exerciseLibrary, history, coachDecisionLogs, volumeLandmarkOverrides, latestAppliedAddDeloadAt] = await Promise.all([
     loadUserProfile(client, userId),
     loadUserWorkoutDays(client, userId),
@@ -466,32 +468,37 @@ export async function loadCoachMemoryForUser(client: DbClient, userId: string, n
     loadVolumeLandmarkOverrides(client, userId),
     loadLatestAppliedAddDeload(client, userId),
   ])
+  return { profile, workoutDays, exerciseLibrary, history, coachDecisionLogs, volumeLandmarkOverrides, latestAppliedAddDeloadAt }
+}
+
+export function computeCoachSnapshot(input: Awaited<ReturnType<typeof loadCoachInputs>>, now: Date) {
+  const { profile, history, workoutDays, exerciseLibrary, coachDecisionLogs, volumeLandmarkOverrides, latestAppliedAddDeloadAt } = input
   // Build e1RM histories once — used by the adaptive volume engine to
   // detect strength trends per muscle group.
   // Issue #173: bodyWeightKg нужен для e1RM упражнений с помощью (гравитрон).
   const e1rmHistories = buildAllExerciseE1RMHistories(history, e1rmOptionsForProfile(profile))
-  // First pass: coachState without coachMemory (mesocycle MRV triggers unavailable).
-  const coachStatePass1 = computeCoachState({
-    profile, workoutDays: workoutDays as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["workoutDays"], history, now,
-    exerciseLibrary: exerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["exerciseLibrary"],
-    volumeLandmarkOverrides, e1rmHistories, earlyDeloadAssignedAt: latestAppliedAddDeloadAt,
-  })
+  type StateInput = NonNullable<Parameters<typeof computeCoachState>[0]>
+  const common = {
+    profile, history, now, volumeLandmarkOverrides, e1rmHistories,
+    workoutDays: workoutDays as StateInput['workoutDays'],
+    exerciseLibrary: exerciseLibrary as StateInput['exerciseLibrary'],
+    earlyDeloadAssignedAt: latestAppliedAddDeloadAt,
+  }
+  // Недельный баланс доступен только после первого прохода. Оба расчёта
+  // используют один момент времени и одно назначение разгрузки (#444, #497).
   const coachMemory = computeCoachMemory({
-    profile,
+    profile, history, now, coachDecisionLogs,
     exerciseLibrary: enrichLibraryForMemory(exerciseLibrary, workoutDays),
-    history,
-    coachState: coachStatePass1,
-    coachDecisionLogs,
-    now,
+    coachState: computeCoachState(common),
   })
-  // Second pass: coachState WITH coachMemory — mesocycle MRV triggers now work.
-  // Issue #444: earlyDeloadAssignedAt передаём в оба прохода, иначе первый и
-  // второй разойдутся по фазе (как было бы и с MRV-триггером).
-  const coachState = computeCoachState({
-    profile, workoutDays: workoutDays as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["workoutDays"], history, coachMemory, now,
-    exerciseLibrary: exerciseLibrary as unknown as NonNullable<Parameters<typeof computeCoachState>[0]>["exerciseLibrary"],
-    volumeLandmarkOverrides, e1rmHistories, earlyDeloadAssignedAt: latestAppliedAddDeloadAt,
-  })
+  const coachState = computeCoachState({ ...common, coachMemory })
+  return { coachMemory, coachState, e1rmHistories }
+}
+
+export async function loadCoachMemoryForUser(client: DbClient, userId: string, now: Date = new Date(), sessionHistory?: WorkoutHistoryEntry[]) {
+  const inputs = await loadCoachInputs(client, userId, sessionHistory)
+  const { profile, history } = inputs
+  const { coachMemory, coachState, e1rmHistories } = computeCoachSnapshot(inputs, now)
   // Persist any non-hold adjustment decisions to volume_landmark_overrides.
   // This updates lastAdjustmentIso so the 2-week cooldown applies next time.
   // Errors here are non-fatal — coach state is still returned.
