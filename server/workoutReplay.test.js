@@ -4,6 +4,8 @@ import express from 'express'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pool } from './db.js'
+import { loadAuditSessions, summarizeSessions } from '../scripts/sessionAudit.js'
+import { llmAuditScope, sessionRef, setRef } from './lib/llmAuditScope.js'
 import { workoutRoutes } from './routes/workoutRoutes.js'
 import { errorHandler } from './errorHandler.js'
 import { requestLlmJson, requestLlmJsonDetailed } from './lib/llmClient.js'
@@ -206,5 +208,39 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('повтор POST /workout-hist
     expect((await db.query('select reps from workout_sets order by set_index')).rows).toEqual([{ reps: 10 }, { reps: 7 }])
     const { rows } = await db.query("select body from recommendations where recommendation_type = 'post_workout_debrief'")
     expect(rows[0].body).toContain(corrected.debrief.summary)
+  })
+
+  it('самоаудит берёт подтверждённую сессию один раз и отличает правку от совета (#505)', async () => {
+    await db.query(`
+      insert into exercise_library(id, name, muscle_group) values ('bench','Жим','Грудь'), ('row','Тяга','Спина');
+      insert into planned_workouts(id, user_id, scheduled_date) values ('audit-day','oleg',current_date);
+      insert into planned_workout_exercises(id, planned_workout_id, exercise_id, sort_order, sets_count, rep_min, rep_max, target_weight)
+        values ('p','audit-day','bench',1,2,6,10,45), ('q','audit-day','row',2,2,6,10,40);
+    `)
+    const body = structuredClone(entry)
+    body.workoutDayId = 'audit-day'
+    const [first, second] = body.exercises[0].sets
+    first.performedAt = new Date().toISOString()
+    first.prefilledWeight = 45
+    second.prefilledWeight = 50
+    const refs = []
+    requestLlmJson.mockImplementationOnce(async () => {
+      refs.push(llmAuditScope.getStore())
+      return { type: 'easy' }
+    })
+    await send(body)
+    await send(body)
+    await checkSaved()
+    expect(refs).toEqual([sessionRef(body.userId, body.id)])
+    await db.query(`insert into recommendations(user_id, session_id, recommendation_type, body, created_at)
+      values ('oleg','one','training_record','{}',now() - interval '1 day')`)
+    const audit = summarizeSessions(await loadAuditSessions(db, 4))
+    expect(audit.sessions).toHaveLength(1)
+    expect(audit.completion).toEqual({ sessions: 1, planned: 4, done: 2 })
+    expect(audit.manual).toEqual({ sessions: 1, editedSessions: 1, observed: 2, changed: 1 })
+    expect(audit.refs.get(setRef('oleg', 'bench', first.performedAt))).toBe('one')
+    await db.query("update workout_sessions set completed_at = now() - interval '5 weeks'")
+    expect(await loadAuditSessions(db, 4)).toHaveLength(0)
+    expect(await loadAuditSessions(db, 12)).toHaveLength(1)
   })
 })

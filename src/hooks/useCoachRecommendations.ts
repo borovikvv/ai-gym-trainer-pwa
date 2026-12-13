@@ -26,6 +26,7 @@ type UseCoachRecommendationsParams = {
 }
 
 type RequestServerNextSetParams = {
+  setPerformedAt?: string
   completedSets: WorkoutSetInput[]
   remainingSets: number
   pain: boolean
@@ -81,7 +82,7 @@ export function useCoachRecommendations({
     : null)
 
   const requestServerNextSet = useCallback(
-    async ({ completedSets, remainingSets, pain }: RequestServerNextSetParams) => {
+    async ({ completedSets, remainingSets, pain, setPerformedAt }: RequestServerNextSetParams) => {
       if (!apiConfigured || !activeExercise) return null
       // Отменяем предыдущий висящий запрос — его ответ уже устарел.
       nextSetAbortRef.current?.abort()
@@ -105,6 +106,7 @@ export function useCoachRecommendations({
         serverRecommendation = await requestCoachNextSetFromApi(
           {
             userId: activeUserId,
+            setPerformedAt,
             exercise: {
               id: activeExercise.id,
               name: activeExercise.name,

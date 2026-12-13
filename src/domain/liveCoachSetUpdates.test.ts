@@ -25,8 +25,8 @@ describe('live coach set updates', () => {
 
     expect(result).toEqual([
       { weight: 40, weightInput: '40', reps: 5, repsInput: '5', rpe: 10, completed: true },
-      { weight: 37.5, weightInput: '37,5', reps: 6, repsInput: '6', rpe: 7, completed: false },
-      { weight: 37.5, weightInput: '37,5', reps: 6, repsInput: '6', rpe: 7, completed: false },
+      { weight: 37.5, prefilledWeight: 37.5, weightInput: '37,5', reps: 6, repsInput: '6', rpe: 7, completed: false },
+      { weight: 37.5, prefilledWeight: 37.5, weightInput: '37,5', reps: 6, repsInput: '6', rpe: 7, completed: false },
     ])
   })
 })

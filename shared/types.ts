@@ -59,6 +59,8 @@ export type ProgressionType = 'increase' | 'hold' | 'deload' | 'pain' | 'skip' |
 // has rpe NOT NULL DEFAULT 7, completed NOT NULL DEFAULT false). Making
 // them required in the shared contract catches missing-data bugs earlier.
 export interface WorkoutSet {
+  /** Последний вес, который приложение подставило до ручного ввода. */
+  prefilledWeight?: number
   weight: number
   reps: number
   rpe: number

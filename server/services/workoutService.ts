@@ -30,6 +30,7 @@ import { buildPostWorkoutSignal, type PostWorkoutSignal } from '../postWorkoutSi
 import type { TrainingRecordChange } from '../coachTrainingRecord.js'
 
 interface WorkoutSetInput {
+  prefilledWeight?: number
   weight?: number
   reps?: number
   rpe?: number
@@ -81,6 +82,7 @@ interface WorkoutHistoryEntryInput {
 }
 
 interface SanitizedSet {
+  prefilledWeight?: number
   weight: number
   reps: number
   rpe: number
@@ -536,6 +538,8 @@ export function sanitizeWorkoutHistoryEntry(entry: WorkoutHistoryEntryInput): Wo
         .filter(isValidCompletedSet)
         .map((set) => ({
           weight: roundGuardrailNumber(set.weight),
+          prefilledWeight: typeof set.prefilledWeight === 'number' && set.prefilledWeight >= 0 && set.prefilledWeight <= 1000
+            ? roundGuardrailNumber(set.prefilledWeight) : undefined,
           reps: roundGuardrailNumber(set.reps),
           // Issue #93: schema column is `integer`, so a fractional RPE (e.g.
           // 7.5 from a future slider) would fail the INSERT and roll back the

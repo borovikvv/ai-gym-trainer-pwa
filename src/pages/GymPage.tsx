@@ -68,7 +68,7 @@ interface GymPageProps {
   onExtendRest: (seconds: number) => void
   onEditCompletedSet: (setIndex: number) => void
   onRemoveSet: (setIndex: number) => void
-  onUpdateSetWeight: (setIndex: number, weight: string) => void
+  onUpdateSetWeight: (setIndex: number, weight: string, source?: 'coach') => void
   onUpdateSetReps: (setIndex: number, reps: string) => void
   onMarkSetDone: (setIndex: number) => void
   onAddSet: () => void

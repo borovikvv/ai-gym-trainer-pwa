@@ -108,6 +108,7 @@ export type SessionExerciseSummary = {
 }
 
 export type CoachNextSetRequest = {
+  setPerformedAt?: string
   userId: string
   sessionId?: string | null
   exercise: Pick<ExercisePlan, 'id' | 'name' | 'repMin' | 'repMax' | 'targetWeight' | 'weightStep' | 'restSeconds' | 'muscleGroup'>

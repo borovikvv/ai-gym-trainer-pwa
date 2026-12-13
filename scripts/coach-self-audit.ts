@@ -16,6 +16,7 @@
 // Результат — текстовый отчёт в OUT_DIR, по образцу check-training-records.sh.
 
 import { Pool } from 'pg'
+import { loadAuditSessions, summarizeSessions, type AuditSession } from './sessionAudit.js'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { DbClient } from '../server/dbClient.js'
@@ -224,7 +225,29 @@ function fmtMs(value: number | null): string {
 
 // --- Исходы LLM-вызовов (issue #426) ----------------------------------------
 
-export interface LlmOutcomeEvent {
+interface AuditTag {
+  eventId?: string
+  auditRef?: string
+}
+
+function tag(body: Record<string, unknown>): AuditTag {
+  return {
+    ...(typeof body.eventId === 'string' && body.eventId ? { eventId: body.eventId } : {}),
+    ...(typeof body.auditRef === 'string' && body.auditRef ? { auditRef: body.auditRef } : {}),
+  }
+}
+
+function trainerEvent(line: string): Record<string, unknown> | null {
+  const marker = 'TRAINER_EVENT '
+  const start = typeof line === 'string' ? line.indexOf(marker) : -1
+  if (start < 0) return null
+  try {
+    const body = JSON.parse(line.slice(start + marker.length))
+    return body && typeof body === 'object' ? body : null
+  } catch { return null }
+}
+
+export interface LlmOutcomeEvent extends AuditTag {
   caller: string
   outcome: LlmOutcome
   reason: LlmOutcomeReason | null
@@ -244,23 +267,17 @@ export type LlmOutcomeTally = Map<string, LlmOutcomeCallerTally>
  * JSON, неизвестный исход — и никогда не бросает исключение.
  */
 export function parseLlmOutcomeLine(line: string): LlmOutcomeEvent | null {
-  if (typeof line !== 'string') return null
-  const marker = 'TRAINER_EVENT '
-  const start = line.indexOf(marker)
-  if (start === -1) return null
-  let body: { event?: unknown; caller?: unknown; outcome?: unknown; reason?: unknown }
-  try {
-    body = JSON.parse(line.slice(start + marker.length).trim()) as typeof body
-  } catch {
-    return null
-  }
+  return outcomeEvent(trainerEvent(line))
+}
+
+function outcomeEvent(body: Record<string, unknown> | null): LlmOutcomeEvent | null {
   if (body?.event !== 'llm.outcome') return null
   const caller = typeof body.caller === 'string' ? body.caller : ''
   if (!caller) return null
   const outcome = body.outcome
   if (outcome !== 'ok' && outcome !== 'degraded' && outcome !== 'fallback') return null
   const reason = body.reason === null || body.reason === undefined ? null : (String(body.reason) as LlmOutcomeReason)
-  return { caller, outcome, reason }
+  return { caller, outcome, reason, ...tag(body) }
 }
 
 /** Сгруппировать исходы по вызывающему: всего, разбивка по исходам и причинам. */
@@ -302,7 +319,8 @@ export function llmOutcomeAlarms(caller: string, tally: LlmOutcomeCallerTally): 
 
 // --- Бюджеты LLM-вызовов (issue #427, часть А) ------------------------------
 
-export interface LlmCallLine {
+export interface LlmCallLine extends AuditTag {
+  promptTokens?: number | null
   caller: string; model: string; latencyMs: number
   ok: boolean; truncated: boolean
   completionTokens: number | null; maxTokens: number | null; timeoutMs: number | null
@@ -311,22 +329,17 @@ export interface LlmCallLine {
 
 /** Строка журнала → событие `llm.call`; мусор, чужое событие и llm.outcome → null. */
 export function parseLlmCallLine(line: string): LlmCallLine | null {
-  if (typeof line !== 'string') return null
-  const marker = 'TRAINER_EVENT '
-  const start = line.indexOf(marker)
-  if (start === -1) return null
-  let body: Record<string, unknown>
-  try {
-    body = JSON.parse(line.slice(start + marker.length).trim()) as Record<string, unknown>
-  } catch {
-    return null
-  }
-  if (body.event !== 'llm.call') return null
+  return callEvent(trainerEvent(line))
+}
+
+function callEvent(body: Record<string, unknown> | null): LlmCallLine | null {
+  if (body?.event !== 'llm.call') return null
   if (typeof body.latencyMs !== 'number' || !Number.isFinite(body.latencyMs)) return null
   const caller = typeof body.caller === 'string' ? body.caller : ''
   const model = typeof body.model === 'string' && body.model.length > 0 ? body.model : '?'
   return {
-    caller, model, latencyMs: body.latencyMs,
+    caller, model, latencyMs: body.latencyMs, ...tag(body),
+    promptTokens: finiteOrNull(body.promptTokens),
     ok: body.ok === true, truncated: body.truncated === true,
     completionTokens: finiteOrNull(body.completionTokens),
     maxTokens: finiteOrNull(body.maxTokens),
@@ -464,23 +477,8 @@ async function loadDecisionLogCounts(pool: PoolLike, weeks: number): Promise<Map
   return counts
 }
 
-/**
- * Записи training_record за окно. Источник разреза по весу (issue #413) —
- * outcome.weightDeviation, который пишется в body (server/coachTrainingRecord.ts).
- * Один SQL-запрос на окно, не на каждую причину отдельно.
- */
 export async function loadWeightAdherenceRecords(pool: PoolLike, weeks: number): Promise<WeightAdherenceRecord[]> {
-  const { rows } = await pool.query(
-    `select user_id, body
-       from public.recommendations
-      where recommendation_type = 'training_record'
-        and created_at >= now() - ($1 || ' weeks')::interval`,
-    [weeks],
-  )
-  return (rows as Array<{ user_id: string; body: string | null }>).map((row) => ({
-    userId: String(row.user_id),
-    body: row.body,
-  }))
+  return loadAuditSessions(pool, weeks)
 }
 
 /**
@@ -508,7 +506,7 @@ export function clampedKey(title: string, source: string, clamped: boolean | nul
   return `${title} × ${source}${mark}`
 }
 
-export async function loadSignalValues(pool: PoolLike, weeks: number): Promise<Map<string, Array<number | string | null>>> {
+export async function loadSignalValues(pool: PoolLike, weeks: number, records?: WeightAdherenceRecord[]): Promise<Map<string, Array<number | string | null>>> {
   const since = `now() - ($1 || ' weeks')::interval`
 
   const values = new Map<string, Array<number | string | null>>()
@@ -553,13 +551,7 @@ export async function loadSignalValues(pool: PoolLike, weeks: number): Promise<M
     push(values, 'set.rpe', row.rpe ?? null)
   }
 
-  const repDev = await pool.query(
-    `select body
-       from public.recommendations
-      where recommendation_type = 'training_record' and created_at >= ${since}`,
-    [weeks],
-  )
-  for (const row of repDev.rows as Array<{ body: string | null }>) {
+  for (const row of records ?? await loadWeightAdherenceRecords(pool, weeks)) {
     push(values, 'avgRepDeviation', readAvgRepDeviation(row.body))
   }
 
@@ -644,7 +636,9 @@ export function tallyWeightAdherence(records: WeightAdherenceRecord[]): WeightAd
       continue
     }
     const exercises = body?.outcome?.weightDeviation?.exercises ?? []
+    if (!Array.isArray(exercises)) continue
     for (const exercise of exercises) {
+      if (!Array.isArray(exercise?.sets)) continue
       const reasons = Array.isArray(exercise?.easingReasons) && exercise.easingReasons.length > 0
         ? exercise.easingReasons
         : [NO_EASING_REASON]
@@ -767,6 +761,106 @@ function fmtCounts(counts: Map<string, number>): string {
   return [...counts.entries()].map(([key, n]) => `${key}: ${n}`).join(', ')
 }
 
+// #505. Один раз читаем выгрузку для всех разделов. До появления eventId
+// одинаковые строки с одной меткой времени могли попасть в две выгрузки.
+export function parseAuditLog(lines: string[]) {
+  const calls: LlmCallLine[] = []
+  const outcomes: LlmOutcomeEvent[] = []
+  const seen = new Set<string>()
+  for (const line of lines) {
+    const raw = trainerEvent(line)
+    if (!raw) continue
+    const call = callEvent(raw)
+    const outcome = outcomeEvent(raw)
+    const event = call ?? outcome
+    if (!event) continue
+    const key = event.eventId ?? (raw.ts ? JSON.stringify([raw.ts, event]) : null)
+    if (key && seen.has(key)) continue
+    if (key) seen.add(key)
+    if (call) calls.push(call)
+    if (outcome) outcomes.push(outcome)
+  }
+  return { calls, outcomes }
+}
+
+type Rates = Record<string, { input: number; output: number }>
+
+function readRates(json?: string): Rates {
+  try { return JSON.parse(json ?? '{}') ?? {} } catch { return {} }
+}
+
+function fraction(n: number, total: number) {
+  return total ? `${n}/${total} (${fmtShare(n / total)})` : 'нет данных'
+}
+
+function aiLines(log: ReturnType<typeof parseAuditLog>, refs: Map<string, string | null>, n: number, rates: Rates) {
+  // Дата события может отличаться от даты тренировки (офлайн, обработка
+  // после полуночи). Только точная ссылка на одну подтверждённую сессию.
+  const linked = (event: AuditTag) => event.eventId && event.auditRef && refs.get(event.auditRef)
+  const calls = log.calls.filter(linked)
+  const outcomes = log.outcomes.filter(linked)
+  const covered = new Set(calls.map(linked)).size
+  const count = [...tallyLlmCalls(calls).values()].reduce((sum, b) => sum + b.total, 0)
+  let tokens = 0, cost = 0, metered = 0, priced = 0
+  for (const { model, promptTokens, completionTokens } of calls) {
+    if (promptTokens == null || completionTokens == null || !Number.isSafeInteger(promptTokens) ||
+        !Number.isSafeInteger(completionTokens) || promptTokens < 0 || completionTokens < 0) continue
+    tokens += promptTokens + completionTokens
+    metered++
+    const rate = rates[model]
+    if (model === '?' || !rate || ![rate.input, rate.output].every(x => Number.isFinite(x) && x >= 0)) continue
+    priced++
+    cost += (promptTokens * rate.input + completionTokens * rate.output) / 1e6
+  }
+  // #426. Только эти вызывающие сообщают факт принятия/ограничения.
+  // Например, ok у plannedWorkoutAdvisor не гарантирует изменения плана.
+  const decisions = tallyLlmOutcomes(outcomes.filter(e =>
+    ['coachSetAdvisor', 'coachBrain', 'coachPlanningService'].includes(e.caller) &&
+    (e.outcome === 'ok' || e.reason === 'rejected_by_clamp')))
+  const totals = (kind: LlmOutcome) => [...decisions.values()].reduce((sum, b) => sum + (b.outcomes.get(kind) ?? 0), 0)
+  const unknown = 'нет данных'
+  const proposals = decisions.size
+    ? `принято ${totals('ok')}, ограничено ${totals('degraded')}, отклонено ${totals('fallback')}`
+    : unknown
+  const estimate = count && priced === count && covered === n && Number.isFinite(cost)
+    ? (cost / n).toFixed(6) + ' USD' : unknown
+  const perSession = (value: number) => count ? (value / n).toFixed(2) : unknown
+  return [
+    `  Предложения модели — ${proposals}. Всего связанных исходов ${outcomes.length}.`,
+    '  Считаем решения советника, стратегии и планировщика. Сетевые ошибки не считаем отказом от предложения.',
+    `  Журнал AI — сессии с вызовами ${fraction(covered, n)}. Привязано ${count} из ${log.calls.length} вызовов в выгрузке, с токенами ${metered}, с тарифом ${priced}.`,
+    `  На подтверждённую сессию — вызовов ${perSession(count)}, токенов ${metered === count ? perSession(tokens) : unknown}, оценка затрат — ${estimate}.`,
+    '  Делим привязанные вызовы и сумму входных и выходных токенов на все сессии. При неполном журнале это нижняя граница.',
+    '  Для оценки затрат нужны вызовы по всем сессиям, оба тарифа и оба счётчика токенов каждого вызова.',
+  ]
+}
+
+export function buildSessionAudit(rows: AuditSession[], log: ReturnType<typeof parseAuditLog>, rates: Rates) {
+  const { sessions, completion, manual, trends, refs, totalSets } = summarizeSessions(rows)
+  const n = sessions.length
+  const weights = tallyWeightAdherence(sessions)
+  const compared = totalObservations(weights.buckets)
+  const offPlan = compared - (weights.buckets.get('as_planned') ?? 0)
+  const deviations = sessions.map(s => readAvgRepDeviation(s.body)).filter(v => v !== null)
+  const mean = deviations.length ? (deviations.reduce((a, b) => a + b, 0) / deviations.length).toFixed(2) : 'нет данных'
+  const progress = trends.up + trends.flat + trends.down
+    ? `рост ${trends.up}, без изменений ${trends.flat}, снижение ${trends.down}` : 'нет данных'
+  const lines = [
+    '## Сводка по подтверждённым тренировкам',
+    `  Уникальных сессий ${n} по дате выполнения, с планом ${fraction(completion.sessions, n)}, с записью тренера ${fraction(sessions.filter(s => s.body).length, n)}.`,
+    `  Выполнение плана — ${fraction(completion.done, completion.planned)}. Делим зачтённые подходы на все назначенные.`,
+    '  Берём полный план по ID дня и спортсмена. По каждому упражнению засчитываем не больше назначения, пропуски дают ноль.',
+    `  Отклонения веса — ${fraction(offPlan, compared)} подходов с назначением. Сравнимых подходов ${fraction(compared, totalSets)}. Разбивка в разделе 3.`,
+    `  Ручные правки веса — подходы ${fraction(manual.changed, manual.observed)}, сессии с правками ${fraction(manual.editedSessions, manual.sessions)}. Охват сессий ${fraction(manual.sessions, n)}.`,
+    '  Сравниваем факт с последним предзаполненным весом, если он известен и хотя бы один из двух весов больше нуля.',
+    `  Повторы относительно ожидания, среднее по сессиям — ${mean}. Охват ${fraction(deviations.length, n)}.`,
+    `  Динамика e1RM по упражнениям каждого спортсмена — ${progress}. Менее трёх точек у ${trends.insufficient_data} пар.`,
+    ...aiLines(log, refs, n, rates),
+  ]
+  if (n < DEGENERATE_MIN_SAMPLE) lines.push(`  Для сравнения версий мало данных (${n} < ${DEGENERATE_MIN_SAMPLE}).`)
+  return { weights, lines }
+}
+
 async function main(): Promise<void> {
   const connectionString = process.env.DATABASE_URL
   if (!connectionString) throw new Error('DATABASE_URL не задан (нужен --env-file=.env.local и живой туннель)')
@@ -830,16 +924,15 @@ async function main(): Promise<void> {
       ? readFileSync(auditLogFile, 'utf8').split('\n')
       : null
 
+    const log = parseAuditLog(rawLogLines ?? [])
+    const rates = readRates(process.env.SELF_AUDIT_USD_PER_MILLION)
     lines.push('## Исходы LLM-вызовов (журнал)')
     if (!auditLogFile) {
       lines.push('  источник не настроен (SELF_AUDIT_LOG_FILE), пропускаем')
     } else if (rawLogLines === null) {
       lines.push(`  файл журнала не найден: ${auditLogFile}, пропускаем`)
     } else {
-      const events = rawLogLines
-        .map(parseLlmOutcomeLine)
-        .filter((event): event is LlmOutcomeEvent => event !== null)
-      const outcomeTally = tallyLlmOutcomes(events)
+      const outcomeTally = tallyLlmOutcomes(log.outcomes)
       if (outcomeTally.size === 0) {
         lines.push('  событий llm.outcome не найдено')
       } else {
@@ -861,11 +954,7 @@ async function main(): Promise<void> {
     } else if (rawLogLines === null) {
       lines.push(`  файл журнала не найден: ${auditLogFile}, пропускаем`)
     } else {
-      const callTally = tallyLlmCalls(
-        rawLogLines
-          .map(parseLlmCallLine)
-          .filter((event): event is LlmCallLine => event !== null),
-      )
+      const callTally = tallyLlmCalls(log.calls)
       if (callTally.size === 0) {
         lines.push('  событий llm.call не найдено')
       } else {
@@ -886,6 +975,10 @@ async function main(): Promise<void> {
     for (const weeks of WINDOWS_WEEKS) {
       lines.push(`# Окно: последние ${weeks} недель`)
       lines.push('')
+
+      const sessions = await loadAuditSessions(pool, weeks)
+      const audit = buildSessionAudit(sessions, log, rates)
+      lines.push(...audit.lines, '')
 
       // 1. Распределение решений
       lines.push('## 1. Распределение решений')
@@ -917,7 +1010,7 @@ async function main(): Promise<void> {
       lines.push(`Судим начиная с ${DEGENERATE_MIN_SAMPLE} заполненных значений; меньше — «мало данных».`)
       lines.push('')
 
-      const signals = await loadSignalValues(pool, weeks)
+      const signals = await loadSignalValues(pool, weeks, sessions)
       for (const [name, rawValues] of signals) {
         const stats = analyzeSignal(rawValues)
         lines.push(...statsLine(name, stats))
@@ -935,7 +1028,7 @@ async function main(): Promise<void> {
       lines.push('Отклонение = факт − назначение; разрез идёт по рабочим подходам.')
       lines.push('')
 
-      const weightTally = tallyWeightAdherence(await loadWeightAdherenceRecords(pool, weeks))
+      const weightTally = audit.weights
       lines.push('### 3.1. Вес относительно плана')
       lines.push(`  ${fmtCounts(weightTally.buckets)}`)
       lines.push('### 3.1. Исход по повторам при рабочем весе')

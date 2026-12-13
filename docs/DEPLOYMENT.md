@@ -34,6 +34,37 @@ Budget rules (issue #427): the caller's timeout must be ≥ p99 latency on its
 prompts and `maxTokens` ≥ p99 response length with a 10 % margin (checked by the
 self-audit). Never change `LLM_MODEL_*` without a run on real prompts (#451).
 
+## Weekly self-audit
+
+Run `npx tsx --env-file=.env.local scripts/coach-self-audit.ts` with read access
+to `DATABASE_URL`. Set `SELF_AUDIT_OUT_DIR` for the text report and
+`SELF_AUDIT_LOG_FILE` for an optional export of `TRAINER_EVENT` lines. Only
+`llm.call` and `llm.outcome` events are needed. Omit prompts and responses.
+The budget and outcome sections cover the whole export.
+
+The 4- and 12-week summaries count confirmed session IDs by completion time.
+Each uses the latest training record per session. Completion includes all
+calendar sets for the same user and day ID, capped per canonical exercise.
+Weight edits compare logged weight with the last app prefill, including
+live coach updates. The denominator excludes sets without a known prefill
+and sets where both weights are zero. Session share uses sessions with
+at least one such observation. The e1RM trend uses the last 3–8 eligible
+sessions per athlete and exercise within the window.
+
+Each new event has an `eventId` for deduplication. The report links `auditRef`
+to a saved session or to a unique match on athlete, exercise and exact set
+timestamp. Unlinked calls and old logs only contribute to whole-export stats.
+Only the set advisor, live strategy and post-workout planner report proposal
+decisions. An `ok` counts as accepted at the decision level. With reason
+`rejected_by_clamp`, `degraded` counts as limited and `fallback` as rejected.
+
+For an estimate, supply `SELF_AUDIT_USD_PER_MILLION` as JSON keyed by the
+exact logged model name. Each entry has numeric `input` and `output` rates
+in USD per million tokens. Use rates applicable throughout the export.
+The report divides linked calls and tokens by all confirmed sessions.
+It omits cost unless every session has linked usage and every linked call
+has both token counts and rates. Partial exports can still understate usage.
+
 ## Deploy Steps
 
 ```bash

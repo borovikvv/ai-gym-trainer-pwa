@@ -7,6 +7,8 @@ import type { ProgressionType, WorkoutHistoryEntry } from '../../shared/types'
 import { getCanonicalExerciseId } from './exerciseIdentity'
 
 export type WorkoutSetInput = {
+  /** Последний вес, который приложение подставило до ручного ввода. */
+  prefilledWeight?: number
   weight: number
   reps: number
   rpe: number

@@ -1,4 +1,6 @@
 // Issue #66 (#36 decomposition): all `any` replaced with concrete types.
+import { randomUUID } from 'node:crypto'
+import { llmAuditScope } from './lib/llmAuditScope.js'
 import type { CoachState } from '../shared/types.js'
 import type { LlmFailureReason } from './lib/llmClient.js'
 
@@ -154,6 +156,7 @@ export function logActivity(event: string, payload: object = {}): void {
     ts: new Date().toISOString(),
     event,
     ...payload,
+    ...(event === 'llm.call' || event === 'llm.outcome' ? { eventId: randomUUID(), auditRef: llmAuditScope.getStore() } : {}),
   }
   console.log(`${PREFIX} ${JSON.stringify(body)}`)
 }
