@@ -111,8 +111,10 @@ export function useQuestionnaire({
         setLogs(createInitialLogs(nextDay, nextTargets))
       }
       if (toastMessage) notify(toastMessage)
-    } catch {
-      if (toastMessage) notify(toastMessage)
+    } catch (error) {
+      // После сохранения тренировки повтором чтения управляет useWorkoutSave.
+      if (!toastMessage) throw error
+      notify(toastMessage)
     }
   }
 
