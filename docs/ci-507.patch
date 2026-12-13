@@ -1,0 +1,51 @@
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -14,7 +14,7 @@
+
+       - uses: actions/setup-node@v4
+         with:
+-          node-version: 20
++          node-version-file: .nvmrc
+           cache: npm
+
+       - name: Install dependencies
+@@ -31,3 +31,39 @@
+
+       - name: Build
+         run: npm run build
++
++  playwright:
++    runs-on: ubuntu-latest
++    timeout-minutes: 15
++    services:
++      postgres:
++        image: postgres:16
++        env:
++          POSTGRES_USER: trainer
++          POSTGRES_PASSWORD: trainer
++          POSTGRES_DB: postgres
++        ports:
++          - 5432/tcp
++        options: >-
++          --health-cmd "pg_isready -U trainer -d postgres"
++          --health-interval 5s
++          --health-timeout 5s
++          --health-retries 10
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with:
++          node-version-file: .nvmrc
++          cache: npm
++
++      - run: npm ci
++      - name: Install Chromium
++        run: npx playwright install --with-deps chromium
++
++      - name: Playwright local smoke
++        run: npm run test:e2e
++
++      - name: Playwright API + PostgreSQL
++        env:
++          TEST_DATABASE_URL: postgresql://trainer:trainer@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
++        run: npm run test:e2e:api
