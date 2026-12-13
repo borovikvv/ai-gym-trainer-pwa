@@ -29,6 +29,7 @@ import { createWorkoutHistoryEntry, exercisesForReview } from './domain/workoutH
 import { computeSessionRepDeviation } from './domain/repExpectation'
 import { pickWeightDeviationQuestionTarget } from './domain/weightAdherence'
 import type { DeviationQuestion } from './components/WorkoutReviewScreen'
+import { explainWorkoutPlan } from './domain/planExplanation'
 import { suggestExerciseToAdd } from './domain/exerciseSuggestion'
 import {
   adaptWorkoutDayForReadiness,
@@ -238,13 +239,19 @@ function App() {
     setDraftSessionExercises(null)
     setRestoredDraftKey(null)
   }
+  const readinessDay = adaptWorkoutDayForReadiness(activeWorkoutDayBase, workoutReadinessMode, readinessCheckIn, activeProfile?.age)
   const previewWorkoutDay = applyPreviewPainOverrides(
-    fitWorkoutDayToAvailableMinutes(
-      adaptWorkoutDayForReadiness(activeWorkoutDayBase, workoutReadinessMode, readinessCheckIn, activeProfile?.age),
-      timeBudgetMinutes(readinessCheckIn),
-    ),
+    fitWorkoutDayToAvailableMinutes(readinessDay, timeBudgetMinutes(readinessCheckIn)),
     previewPainOverrides,
   )
+  const planChanges = screen === 'preview' ? explainWorkoutPlan({
+    base: activeWorkoutDayBase,
+    beforeTimeLimit: applyPreviewPainOverrides(readinessDay, previewPainOverrides),
+    preview: previewWorkoutDay,
+    history: userHistory,
+    mode: workoutReadinessMode,
+    checkIn: readinessCheckIn,
+  }) : []
   const exerciseAddSuggestion = screen === 'session'
     ? suggestExerciseToAdd({ workoutDay: activeWorkoutDay, exerciseLibrary: programData.exerciseLibrary })
     : null
@@ -621,6 +628,7 @@ function App() {
             wakeLockStatus={wakeLockStatus}
             activeWorkoutDay={activeWorkoutDay}
             previewWorkoutDay={previewWorkoutDay}
+            planChanges={planChanges}
             activeExercise={activeExercise}
             activeExerciseIndex={activeExerciseIndex}
             activeLog={activeLog}

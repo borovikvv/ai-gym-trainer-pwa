@@ -73,7 +73,8 @@ describe('Coach Timeline workout flow', () => {
 
     await user.click(screen.getByRole('button', { name: /^Полегче$/i }))
     expect(screen.getAllByText(/снизим нагрузку/i).length).toBeGreaterThan(0)
-    expect(screen.getByText(/57,5 кг/i)).toBeInTheDocument()
+    expect(screen.getByTestId('preview-exercise-list')).toHaveTextContent('57,5 кг')
+    expect(screen.getByTestId('plan-explanation')).toHaveTextContent('60 кг → 57,5 кг')
 
     await user.click(screen.getByRole('button', { name: /начать тренировку/i }))
     expect(screen.getByTestId('gym-active-day')).toHaveTextContent('День A')

@@ -71,6 +71,17 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('атомарный каскад
     expect(day.workoutDay.exercises[0].equipment).toBe('bodyweight')
   })
 
+  it('передаёт в предпросмотр причины облегчения из сохранённого назначения (#504)', async () => {
+    await pool.query("insert into exercise_library (id, name) values ('press', 'Жим')")
+    buildGeneratedPlannedWorkout.mockResolvedValueOnce({
+      workoutDayName: 'new',
+      exercises: [{ exerciseId: 'press', easingReasons: ['deload'], targetWeight: 57.5, setsCount: 2 }],
+    })
+    expect(await run(pool)).toBe(1)
+    const [day] = await loadPlannedWorkouts(pool, 'u')
+    expect(day.workoutDay.exercises[0]).toMatchObject({ easingReasons: ['deload'], targetWeight: 57.5, setsCount: 2 })
+  })
+
   it('откатывает сбой второй вставки, затем успешно заменяет весь день', async () => {
     buildGeneratedPlannedWorkout.mockResolvedValueOnce(plan('one', 'fail'))
     expect(await run(pool)).toBe(0)

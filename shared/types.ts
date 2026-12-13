@@ -430,6 +430,8 @@ export type ExercisePlan = {
   id: string
   canonicalExerciseId?: string
   programExerciseId?: string
+  /** Причины облегчения из сохранённого назначения генератора. */
+  easingReasons?: string[]
   name: string
   muscleGroup: string
   /** Issue #173: 'load' | 'assistance' из exercise_library.weight_direction.

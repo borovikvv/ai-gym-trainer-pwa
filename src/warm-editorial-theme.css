@@ -2432,6 +2432,35 @@
   color: var(--accent-pressed);
 }
 
+.plan-explanation .plan-change {
+  display: grid;
+  gap: 2px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--separator);
+  font-size: 14px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.plan-change .plan-change-reason {
+  color: var(--accent-pressed);
+  font-size: 13px;
+  font-weight: 600;
+}
+.plan-change .plan-change-basis {
+  color: var(--text-secondary);
+  margin: 4px 0 1px;
+  font-size: 12px;
+}
+.plan-explanation summary {
+  padding: 12px 0 2px;
+  color: var(--accent-pressed);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+
 /* exercise list on preview */
 .preview-screen .preview-exercise {
   display: flex; align-items: center; gap: 12px;
