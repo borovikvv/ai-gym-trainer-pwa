@@ -102,7 +102,7 @@ export function adaptWorkoutDayForReadiness(day: WorkoutDay, mode: ReadinessMode
   }
 }
 
-function targetedReadinessState(exercise: ExercisePlan, checkIn?: ReadinessCheckIn) {
+export function targetedReadinessState(exercise: ExercisePlan, checkIn?: ReadinessCheckIn) {
   if (!checkIn) return 'none'
   if ((checkIn.painAreas ?? []).some((area) => matchesPainArea(exercise, area))) return 'pain'
   if ((checkIn.soreMuscleGroups ?? []).some((group) => matchesPainArea(exercise, group))) return 'sore'

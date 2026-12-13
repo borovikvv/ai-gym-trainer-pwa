@@ -1,4 +1,5 @@
 import type { WorkoutDay, ExercisePlan, Screen } from '../../shared/types'
+import type { PlanChange } from '../domain/planExplanation'
 import type { ExerciseLog } from '../domain/workoutHistory'
 import type { NextSetHint } from '../components/gymTypes'
 import type { ExerciseAddSuggestion } from '../domain/exerciseSuggestion'
@@ -32,6 +33,7 @@ interface GymPageProps {
   // Workout data
   activeWorkoutDay: WorkoutDay
   previewWorkoutDay: WorkoutDay
+  planChanges: PlanChange[]
   activeExercise: ExercisePlan | undefined
   activeExerciseIndex: number
   activeLog: ExerciseLog | undefined
@@ -150,6 +152,7 @@ export function GymPage(props: GymPageProps) {
       {screen === 'preview' && (
         <PreWorkoutPreview
           workoutDay={props.previewWorkoutDay}
+          planChanges={props.planChanges}
           readinessMode={props.workoutReadinessMode}
           readinessOptions={props.readinessOptions}
           readinessCheckIn={props.readinessCheckIn}

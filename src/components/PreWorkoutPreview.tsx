@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import type { WorkoutDay, ExercisePlan  } from '../../shared/types'
+import { planWeightUnit, type PlanChange } from '../domain/planExplanation'
 import { toHumanCoachText } from '../domain/coachCopy'
 import {
   summarizeReadinessCheckIn,
@@ -10,7 +11,7 @@ import { suggestPainSafeAlternative } from '../domain/workoutReadiness'
 import { exerciseGuideImageSrc } from './ExerciseGuideModal'
 import { InfoHint } from './ui'
 import { isTimedExercise } from '../domain/exerciseMetrics'
-import { formatDayMonth } from '../lib/format'
+import { formatDayMonth, pluralRu } from '../lib/format'
 
 const soreMuscleGroupOptions = ['Грудь', 'Спина', 'Ноги', 'Плечи', 'Руки', 'Кор']
 const painAreaOptions = ['Плечо', 'Локоть/рука', 'Спина', 'Колено/нога', 'Другое']
@@ -26,6 +27,7 @@ type ReadinessOption = {
 
 type PreWorkoutPreviewProps = {
   workoutDay: WorkoutDay
+  planChanges?: PlanChange[]
   readinessMode: ReadinessMode
   readinessOptions: ReadinessOption[]
   readinessCheckIn: ReadinessCheckIn
@@ -46,6 +48,7 @@ type PreWorkoutPreviewProps = {
 
 export function PreWorkoutPreview({
   workoutDay,
+  planChanges = [],
   readinessMode,
   readinessOptions,
   readinessCheckIn,
@@ -92,7 +95,7 @@ export function PreWorkoutPreview({
   const checkinSummary = summarizeReadinessCheckIn(readinessCheckIn)
   const readinessModeOption = readinessOptions.find((option) => option.mode === readinessMode)
   const readinessModeStatus = readinessMode !== 'normal' && readinessModeOption
-    ? `${readinessModeOption.summary}. Нагрузка будет мягче под твоё состояние.`
+    ? `${readinessModeOption.summary}.`
     : null
 
   return (
@@ -218,6 +221,8 @@ export function PreWorkoutPreview({
         )}
       </div>
 
+      {!empty && planChanges.length > 0 && <PlanExplanation changes={planChanges} />}
+
       {bodyWeightCard}
 
       <div className="card top-gap">
@@ -230,15 +235,18 @@ export function PreWorkoutPreview({
           </div>
           <span className="badge">{workoutDay.exercises.length} упр.</span>
         </div>
-        <div className="preview-exercise-list top-gap">
+        <div className="preview-exercise-list top-gap" data-testid="preview-exercise-list">
           {workoutDay.exercises.map((exercise, index) => {
+            const load = isTimedExercise(exercise) ? ' сек'
+              : exercise.equipment === 'bodyweight' && exercise.targetWeight === 0 ? ' · вес тела'
+              : ` · ${formatWeight(exercise.targetWeight)} ${planWeightUnit(exercise)}`
             const painSuggestion = suggestPainSafeAlternative(exercise, painAreas, exerciseLibrary)
             return (
               <div className="preview-exercise" key={`${exercise.id}-${index}`}>
                 <img src={exerciseGuideImageSrc(exercise.id.replace(/-(light|very_light|heavy)$/u, ''))} alt="" />
                 <div>
                   <b>{index + 1}. {exercise.name}</b>
-                  <div className="muted">{exercise.muscleGroup} · {exercise.setsCount}×{exercise.repMin}–{exercise.repMax}{isTimedExercise(exercise) ? ' сек' : ` · ${formatWeight(exercise.targetWeight)} кг`}</div>
+                  <div className="muted">{exercise.muscleGroup} · {exercise.setsCount}×{exercise.repMin}–{exercise.repMax}{load}</div>
                   <div className="muted">{toHumanCoachText(exercise.coachFocus)}</div>
                   {painSuggestion?.type === 'replace' && (
                     <div className="preview-pain-suggestion" data-testid="preview-pain-suggestion">
@@ -289,6 +297,30 @@ export function PreWorkoutPreview({
         </div>
       )}
       <button className="primary" aria-label="Начать тренировку" disabled={empty} onClick={onBegin}>Начать тренировку</button>
+    </section>
+  )
+}
+
+function PlanExplanation({ changes }: { changes: PlanChange[] }) {
+  const remaining = changes.length - 2
+  const rows = changes.map(({ title, reason, basis, values }, index) => (
+    <div className="plan-change" key={index}>
+      <strong>{title}</strong>
+      <span className="plan-change-reason">{reason}</span>
+      <span className="plan-change-basis">{basis}</span>
+      {values.map(value => <span key={value}>{value}</span>)}
+    </div>
+  ))
+  return (
+    <section className="card top-gap plan-explanation" data-testid="plan-explanation" aria-labelledby="plan-explanation-title">
+      <h3 id="plan-explanation-title">Почему сегодня такой план</h3>
+      {rows.slice(0, 2)}
+      {remaining > 0 && (
+        <details>
+          <summary>Ещё {remaining} {pluralRu(remaining, 'изменение', 'изменения', 'изменений')}</summary>
+          {rows.slice(2)}
+        </details>
+      )}
     </section>
   )
 }

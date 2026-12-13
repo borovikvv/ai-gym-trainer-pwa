@@ -37,6 +37,7 @@ interface PlannedExerciseRow {
   rest_seconds: string | number
   coach_focus: string
   reason: string
+  easing_reasons: string[] | null
 }
 
 interface PlannedWorkoutRow {
@@ -69,7 +70,7 @@ interface PlannedWorkout {
     name: string
     label: string
     description: string
-    exercises: Array<NormalizedProgramExercise & { plannedExerciseId: string }>
+    exercises: Array<NormalizedProgramExercise & { plannedExerciseId: string; easingReasons: string[] }>
   }
 }
 
@@ -196,7 +197,8 @@ export async function loadPlannedWorkouts(client: DbClient, userId: string, opti
             pwe.weight_step,
             pwe.rest_seconds,
             pwe.coach_focus,
-            pwe.reason
+            pwe.reason,
+            pwe.easing_reasons
      from public.planned_workout_exercises pwe
      join public.exercise_library el on el.id = pwe.exercise_id
      where pwe.planned_workout_id = any($1)
@@ -233,6 +235,7 @@ export async function loadPlannedWorkouts(client: DbClient, userId: string, opti
             today_goal: formatPlannedExerciseGoal(exercise),
           }),
           plannedExerciseId: exercise.planned_exercise_id,
+          easingReasons: exercise.easing_reasons ?? [],
         })),
       },
     }
