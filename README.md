@@ -45,6 +45,31 @@ npx tsc -b
 npm run build
 ```
 
+## Browser tests
+
+Use Node from `.nvmrc` (22.12+), run `npm ci` and `npx playwright install chromium`.
+Run `npm run test:e2e` for the localStorage smoke test on port 4300 without an API.
+
+For the full workout flow, provide a local PostgreSQL role with CREATEDB.
+This example uses a disposable Docker container with test-only credentials.
+
+```bash
+docker run --name trainer-e2e-pg --rm -d -e POSTGRES_USER=trainer \
+  -e POSTGRES_PASSWORD=trainer -e POSTGRES_DB=postgres \
+  -p 127.0.0.1:55432:5432 postgres:16
+until docker exec trainer-e2e-pg pg_isready -h 127.0.0.1 -U trainer -d postgres; do sleep 1; done
+TEST_DATABASE_URL=postgresql://trainer:trainer@127.0.0.1:55432/postgres npm run test:e2e:api
+docker stop trainer-e2e-pg
+```
+
+The runner accepts only localhost or 127.0.0.1 without URL query parameters.
+It creates a random `trainer_e2e_<uuid>` database, loads a minimal plan for today,
+starts the API (8911) and PWA (4301), and drops that database even on test failure.
+No production credentials, Supabase or external LLM are needed. The test replays
+the save request and clears cached history before reloading from the API.
+After a hard kill, stop the disposable container or inspect the local cluster
+and drop only the leftover database from that run.
+
 ## Documentation
 
 | Document | Description |

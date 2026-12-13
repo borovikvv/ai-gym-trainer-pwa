@@ -523,7 +523,7 @@ export function CoachHome({
                   <div className="history-detail__ex-name">{ex.exerciseName}</div>
                   <div className="history-detail__sets">
                     {ex.sets.filter((s) => s.completed).map((set, j) => (
-                      <span key={j} className="history-detail__set">{set.weight} кг × {set.reps}</span>
+                      <span key={j} className="history-detail__set" data-testid="history-set">{set.weight} кг × {set.reps}</span>
                     ))}
                   </div>
                   <div className="history-detail__ex-vol">{Math.round(ex.volume)} кг</div>
