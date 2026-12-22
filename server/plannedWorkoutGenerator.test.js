@@ -3205,3 +3205,51 @@ describe('blockedSwapSlotIds: LLM-свапы и фаза блока (issue #482)
     expect(blocked.size).toBe(0)
   })
 })
+
+describe('Issue #526: давность фактической нагрузки в слоте ног deload', () => {
+  const anchor = Date.now()
+  const day = (offset) => new Date(anchor + offset * 86_400_000).toISOString().slice(0, 10)
+  const squat = { ...exerciseLibrary.find((e) => e.id === 'barbell-squat'), targetMuscles: ['квадрицепс'] }
+  const calf = { ...squat, id: 'seated-calf-raise', name: 'Подъёмы на икры сидя', targetMuscles: ['икроножная'] }
+  const press = { ...squat, id: 'leg-press', name: 'Жим ногами' }
+  const library = [...exerciseLibrary.filter((e) => e.muscleGroup !== 'Ноги'), calf, squat, press]
+  const completed = (offset, e) => ({
+    completedAt: day(offset) + 'T12:00:00Z',
+    exercises: [{
+      exerciseId: e.id, exerciseName: e.name, muscleGroup: e.muscleGroup,
+      sets: [{ completed: true, reps: 10, weight: 30, rpe: 7 }],
+    }],
+  })
+  const history = [completed(-4, calf), completed(-14, calf), completed(-18, squat)]
+  const coachState = {
+    recoveryStatus: 'ready', readinessScore: 80, weeklyLoadStatus: 'on_plan',
+    muscleGroups: { legs: { fatigue: 'low' } },
+    subMuscleGroups: { calves: { fatigue: 'low', lastTrainedDaysAgo: 4 } },
+    exercises: {},
+    mesocycle: {
+      phase: 'deload', isDeload: true, weekInCycle: 4, cycleLength: 4,
+      loadingWeeks: 3, deloadWeeks: 1, cycleStartedOn: day(-28),
+    },
+  }
+
+  it.each([false, true])('выбирает квадрицепс вместо якоря икр (предыдущий план на квадрицепс: %s)', async (hasPlan) => {
+    // Missed исключён на уровне сервиса. Даже НЕ выполненный план в контексте
+    // ротации не заменяет факт работы под-мышцы; свежая альтернатива остаётся.
+    const previousGeneratedWorkouts = hasPlan ? [{
+      scheduledDate: day(-5),
+      exercises: [{ exerciseId: squat.id, exerciseName: squat.name, muscleGroup: 'Ноги' }],
+    }] : []
+    const plan = await buildGeneratedPlannedWorkout({
+      scheduledDate: day(0), profile, exerciseLibrary: library, history,
+      coachState, previousGeneratedWorkouts,
+      coachDecision: {
+        priorityMuscleGroups: ['legs'], avoidMuscleGroups: [], exercisePolicies: {},
+        loadPolicy: 'moderate_no_failure',
+      },
+      weeklyVolume: { legs: { targetSets: 6, actualSets: 2, remainingSets: 4 } },
+    })
+    const legIds = plan.exercises.filter((e) => [calf.id, squat.id, press.id].includes(e.exerciseId)).map((e) => e.exerciseId)
+    expect(legIds).toEqual([hasPlan ? press.id : squat.id])
+    expect(plan.exercises.every((e) => e.easingReasons.includes('deload') && e.setsCount <= 2)).toBe(true)
+  })
+})
