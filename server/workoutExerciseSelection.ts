@@ -9,8 +9,10 @@ import {
 import type { ExerciseAnalysisFlag } from './coachProgressAnalysis.js'
 import { dateToDateOnly, startOfWeek } from './utils.js'
 import {
+  daysBetweenDates,
   emptyPreferences,
   emptyWeeklyContext,
+  hasActivePainFlag,
   isBannedExercise,
   isCoachDecisionRestricted,
   isCoachMemoryRestricted,
@@ -174,6 +176,13 @@ const REPEAT_PENALTY_IN_BLOCK = 6
 /** Issue #482: бонус непрерывности якоря — перекрывает «свежесть» кандидата без сигналов. */
 const ANCHOR_HOLD_BONUS = 12
 
+// Issue #526: эвристика скоринга deload, а не ограничения нагрузки.
+// Давно не работавший регион получает ограниченный бонус при дисбалансе давности.
+const LEG_STALE_MIN_DAYS = 14
+const LEG_STALE_MIN_GAP = 7
+const LEG_STALE_BASE_BONUS = 24
+const LEG_STALE_MAX_BONUS = 40
+
 export function exerciseScore(
   exercise: NormalizedLibraryExercise,
   coachState: CoachState | null,
@@ -200,6 +209,20 @@ export function exerciseScore(
     const subFatigue = coachState?.subMuscleGroups?.[subKey as keyof typeof coachState.subMuscleGroups]?.fatigue ?? 'low'
     if (subFatigue === 'high') score -= 60
     else if (subFatigue === 'medium') score -= 20
+  }
+  // Issue #526: при разгрузке не отдавать единственный слот ног якорю,
+  // если другой регион давно не получал фактической нагрузки.
+  const legAges = weeklyContext.legSubMuscleLastTrainedDays
+  if (coachState?.mesocycle?.isDeload === true && exercise.muscleKey === 'legs' && fatigue === 'low'
+    && legAges?.size && exercise.subMuscleKeys.every((key) => (coachState?.subMuscleGroups?.[key]?.fatigue ?? 'low') === 'low')
+    && !weeklyContext.recentExerciseIds?.has(exercise.id) && !hasActivePainFlag(exercise.id, coachState, coachMemory)) {
+    const freshestDays = Math.min(...legAges.values())
+    const oldestTargetDays = Math.max(...exercise.subMuscleKeys.map((key) => legAges.get(key) ?? -Infinity))
+    const gap = oldestTargetDays - freshestDays
+    if (Number.isFinite(oldestTargetDays) && Number.isFinite(freshestDays)
+      && oldestTargetDays >= LEG_STALE_MIN_DAYS && freshestDays < LEG_STALE_MIN_DAYS && gap >= LEG_STALE_MIN_GAP) {
+      score += Math.min(LEG_STALE_MAX_BONUS, LEG_STALE_BASE_BONUS + gap - LEG_STALE_MIN_GAP)
+    }
   }
   if (latestExerciseHistory(history, exercise.id)) score += 8
   if (coachState?.exercises?.[exercise.id]?.status === 'progress_possible') score += 8
@@ -286,6 +309,26 @@ export function buildBlockUsageWeeks(history: WorkoutHistoryEntry[], cycleStarte
     }
   }
   return usage
+}
+
+/** Issue #526: известная давность фактической нагрузки под-мышц ног на дату плана. */
+export function buildLegSubMuscleLastTrainedDays(
+  history: WorkoutHistoryEntry[],
+  normalizedLibrary: NormalizedLibraryExercise[],
+  scheduledDate: string,
+): Map<string, number> {
+  const keysById = new Map(normalizedLibrary.filter((e) => e.muscleKey === 'legs').map((e) => [e.id, e.subMuscleKeys]))
+  const ages = new Map<string, number>()
+  for (const workout of history ?? []) {
+    const age = daysBetweenDates(workout?.completedAt, scheduledDate)
+    if (!Number.isFinite(age) || age <= 0) continue
+    for (const exercise of workout.exercises ?? []) {
+      const keys = keysById.get(canonicalExerciseId(exercise) ?? '')
+      if (!keys?.length || !exercise.sets?.some((set) => set?.completed !== false && set?.isWarmup !== true && Number(set?.reps) > 0)) continue
+      for (const key of keys) ages.set(key, Math.min(ages.get(key) ?? age, age))
+    }
+  }
+  return ages
 }
 
 export function reasonForExercise({ exercise, coachState, recent, lowReadiness, weeklyContext = emptyWeeklyContext(), policy = null }: ReasonForExerciseParams): string {

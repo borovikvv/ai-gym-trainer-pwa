@@ -39,6 +39,7 @@ export function emptyWeeklyContext(): WeeklyContext {
     cycleStartedOn: null,
     phaseStartedOn: null,
     blockUsageWeeks: new Map(),
+    legSubMuscleLastTrainedDays: new Map(),
   }
 }
 

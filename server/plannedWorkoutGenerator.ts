@@ -30,7 +30,7 @@ import type { ProgressAnalysis, ExerciseAnalysisFlag } from './coachProgressAnal
 // Issue #328: вынесенные модули (чистый перенос кода, логика не менялась).
 import { daysBetweenDates, emptyPreferences, isBannedExercise, isCoachDecisionRestricted, isCoachMemoryRestricted, isHighFatigue, isRecoveryRestricted, isReturningAfterBreak, normalizeText } from './workoutExerciseEligibility.js'
 import { chooseTargetPattern, isIsolationOrAccessory, orderExercisesForWorkout, orderPatternByWeeklyDeficit } from './workoutPatternRotation.js'
-import { buildBlockUsageWeeks, chooseBestExerciseForMuscle, exerciseScore, isAnchorExercise, normalizeExerciseLibrary } from './workoutExerciseSelection.js'
+import { buildBlockUsageWeeks, buildLegSubMuscleLastTrainedDays, chooseBestExerciseForMuscle, exerciseScore, isAnchorExercise, normalizeExerciseLibrary } from './workoutExerciseSelection.js'
 import { dateToDateOnly, startOfWeek } from './utils.js'
 import { applyPrescription } from './workoutLoadPrescription.js'
 // Issue #482: граница фазы блока для ротации второго эшелона.
@@ -279,6 +279,8 @@ export interface WeeklyContext {
   phaseStartedOn: string | null
   /** Issue #482: канонический id → ISO-недели использования внутри блока. */
   blockUsageWeeks: Map<string, Set<string>>
+  /** Issue #526: известные дни с последней фактической нагрузки под-мышц ног. */
+  legSubMuscleLastTrainedDays?: Map<string, number>
 }
 
 interface EnsureCoreFinisherParams {
@@ -334,6 +336,9 @@ export async function buildGeneratedPlannedWorkout({
     [...buildCompletedWorkoutContext(history, scheduledDate), ...previousGeneratedWorkouts],
     { scheduledDate, profile, weeklyVolume, mesocycle, blockUsageWeeks },
   )
+  if (mesocycle?.isDeload === true) {
+    weeklyContext.legSubMuscleLastTrainedDays = buildLegSubMuscleLastTrainedDays(history, fullLibrary, scheduledDate)
+  }
   const decision = (coachDecision ?? buildCoachDecision({ profile, coachState, coachMemory, scheduledDate, previousGeneratedWorkouts })) as CoachDecisionForGenerator
   const readinessScore = Number(coachState?.readinessScore ?? 70)
   const recoveryStatus = String(coachState?.recoveryStatus ?? 'ready')
