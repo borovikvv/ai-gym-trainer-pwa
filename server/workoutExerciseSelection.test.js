@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildBlockUsageWeeks, chooseBestExerciseForMuscle, exerciseScore } from './workoutExerciseSelection.js'
+import { buildBlockUsageWeeks, buildLegSubMuscleLastTrainedDays, chooseBestExerciseForMuscle, exerciseScore } from './workoutExerciseSelection.js'
 import { emptyPreferences, emptyWeeklyContext } from './workoutExerciseEligibility.js'
 
 // ---------------------------------------------------------------------------
@@ -244,5 +244,101 @@ describe('chooseBestExerciseForMuscle: смена региона стимула 
       weeklyContext,
     })
     expect(result?.id).toBe('hack-squat')
+  })
+})
+
+describe('Issue #526: давность фактической нагрузки под-мышц ног', () => {
+  const anchor = Date.now()
+  const day = (offset) => new Date(anchor + offset * 86_400_000).toISOString().slice(0, 10)
+  const calf = libraryExercise({ id: 'seated-calf-raise', muscleKey: 'legs', muscleGroup: 'Ноги', subMuscleKeys: ['calves'] })
+  const squat = libraryExercise({ id: 'barbell-squat', muscleKey: 'legs', muscleGroup: 'Ноги', subMuscleKeys: ['quads'] })
+  const multi = libraryExercise({ id: 'split-squat', muscleKey: 'legs', muscleGroup: 'Ноги', subMuscleKeys: ['quads', 'glutes'] })
+  const library = [calf, squat, multi]
+  const validSet = { completed: true, reps: 10 }
+  const session = (offset, id, sets = [validSet]) => ({
+    completedAt: day(offset) + 'T12:00:00Z',
+    exercises: [{ exerciseId: id, sets }],
+  })
+  const history = [session(-14, calf.id), session(-4, calf.id), session(-18, squat.id)]
+
+  it('считает ближайший факт по каноническим id, включая все под-ключи, но не планы/разминку/невыполненное', () => {
+    const actual = buildLegSubMuscleLastTrainedDays([
+      ...history,
+      session(-12, multi.id + '-replacement-1234567890'),
+      session(-2, multi.id, [{ completed: false, reps: 10 }, { ...validSet, isWarmup: true }, { completed: true, reps: 0 }]),
+      session(0, multi.id), session(1, multi.id), session(-2, 'unknown-exercise'),
+      { ...session(-2, calf.id), completedAt: 'invalid' },
+    ], library, day(0))
+    expect(actual).toEqual(new Map([['calves', 4], ['quads', 12], ['glutes', 12]]))
+    expect(buildLegSubMuscleLastTrainedDays([], library, day(0)).size).toBe(0)
+  })
+
+  const coachState = {
+    muscleGroups: { legs: { fatigue: 'low' } },
+    subMuscleGroups: { calves: { fatigue: 'low' } },
+    mesocycle: { phase: 'deload', isDeload: true },
+    exercises: {},
+  }
+  const context = {
+    ...emptyWeeklyContext(),
+    cycleStartedOn: day(-28),
+    blockUsageWeeks: buildBlockUsageWeeks(history, day(-28)),
+    previousExerciseIds: new Set([calf.id]),
+    legSubMuscleLastTrainedDays: buildLegSubMuscleLastTrainedDays(history, library, day(0)),
+    weeklyVolume: { legs: { remainingSets: 4 } },
+  }
+  const choose = (overrides = {}) => chooseBestExerciseForMuscle({
+    muscleKey: 'legs', library: [calf, squat], coachState, history,
+    coachMemory: null, coachDecision: null, usedExerciseIds: new Set(),
+    lowReadiness: true, preferences: emptyPreferences(), weeklyContext: context, ...overrides,
+  })?.id
+  const score = (exercise, weeklyContext = context, state = coachState, memory = null) =>
+    exerciseScore(exercise, state, history, true, emptyPreferences(), weeklyContext, memory)
+
+  it('отдаёт слот застоявшимся quads вместо икр-якоря из двух недель', () => {
+    expect(context.blockUsageWeeks.get(calf.id).size).toBe(2)
+    expect(choose()).toBe(squat.id)
+  })
+  it.each([
+    [{ phase: 'loading', isDeload: false }],
+    [{ phase: 'accumulation', isDeload: false }],
+    [{ phase: 'idle', isDeload: false }],
+    [null],
+  ])('не меняет удержание якоря вне deload (%j)', (mesocycle) => {
+    expect(choose({ coachState: { ...coachState, mesocycle } })).toBe(calf.id)
+  })
+  it.each([
+    [new Map()],
+    [new Map([['calves', 4]])],
+    [new Map([['calves', 4], ['quads', 13]])],
+    [new Map([['calves', 10], ['quads', 14]])],
+    [new Map([['calves', 14], ['quads', 26]])],
+  ])('без доказанного перепада давности сохраняет прежний выбор (%j)', (legSubMuscleLastTrainedDays) => {
+    expect(choose({ weeklyContext: { ...context, legSubMuscleLastTrainedDays } })).toBe(calf.id)
+  })
+  it.each(['medium', 'high'])('не даёт бонус при усталости целевой под-мышцы (%s)', (fatigue) => {
+    expect(choose({ coachState: {
+      ...coachState, subMuscleGroups: { ...coachState.subMuscleGroups, quads: { fatigue } },
+    } })).toBe(calf.id)
+  })
+  it('не ослабляет свежий повтор или ограничения боли', () => {
+    const recent = { ...context, recentExerciseIds: new Set([squat.id]) }
+    const painState = { ...coachState, exercises: { [squat.id]: { status: 'pain' } } }
+    expect(choose({ weeklyContext: recent })).toBe(calf.id)
+    expect(choose({ coachState: painState })).toBe(calf.id)
+    const memory = { exerciseProfiles: { [squat.id]: { pain: true } } }
+    expect(score(squat, context, coachState, memory)).toBe(score(squat, { ...context, legSubMuscleLastTrainedDays: new Map() }, coachState, memory))
+  })
+  it('соблюдает бан-лист, фолбэк и запрет группы', () => {
+    expect(choose({ preferences: { ...emptyPreferences(), bannedExerciseNames: [squat.id] } })).toBe(calf.id)
+    expect(choose({ library: [calf] })).toBe(calf.id)
+    expect(choose({ coachDecision: { avoidMuscleGroups: ['legs'] } })).toBeUndefined()
+  })
+  it('предпочитает более старый регион при прочих равных, ограничивая бонус и не суммируя под-ключи', () => {
+    const empty = { ...context, legSubMuscleLastTrainedDays: new Map() }
+    const withAges = (glutes) => ({ ...context, legSubMuscleLastTrainedDays: new Map([['calves', 4], ['quads', 18], ['glutes', glutes]]) })
+    expect(score(multi, withAges(18)) - score(multi, empty)).toBe(31)
+    expect(score(multi, withAges(22))).toBeGreaterThan(score(multi, withAges(18)))
+    expect(score(multi, withAges(100)) - score(multi, empty)).toBe(40)
   })
 })
