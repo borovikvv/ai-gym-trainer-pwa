@@ -192,6 +192,10 @@ describe('post-workout coach planner', () => {
       setsCount: 4,
     })
     expect(safe.changes.find((change) => change.programExerciseId === 'pe-rdl')).not.toHaveProperty('exerciseId')
+    expect(safe.librarySuggestions).toEqual([
+      { exerciseId: 'unknown-exercise', exerciseName: null, reason: 'invalid library item', path: 'post_workout_plan' },
+    ])
+    expect(safe.clamped).toBe(true)
     expect(safe.warnings.join(' ')).toContain('не найдено в библиотеке')
     expect(safe.warnings.join(' ')).toContain('отклонено')
   })

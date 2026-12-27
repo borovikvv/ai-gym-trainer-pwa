@@ -51,6 +51,26 @@ describe('coach brain', () => {
     expect(decision.clamped).toBe(true)
   })
 
+  it('rejects unknown live library IDs and names but preserves valid actions (#530)', () => {
+    const decision = clampLiveStrategyDecision({
+      summary: 'Добавим неизвестное упражнение',
+      actions: [
+        { type: 'replace_next_exercise', exerciseId: 'missing-id', exerciseName: 'Новый жим', reason: 'смена нагрузки' },
+        { type: 'add_accessory', exerciseName: 'Новое упражнение', reason: 'добивка' },
+        { type: 'add_accessory', exerciseId: 'row', reason: 'дополнение' },
+      ],
+      constraints: { maxRpe: 8, allowFailure: false, maxAdditionalExercises: 1 },
+    }, { userId: 'oleg', exerciseLibrary: [{ id: 'row', name: 'Тяга' }] })
+
+    expect(decision.actions).toEqual([{ type: 'add_accessory', exerciseId: 'row', reason: 'дополнение' }])
+    expect(decision.clamped).toBe(true)
+    expect(decision.librarySuggestions).toEqual([
+      { exerciseId: 'missing-id', exerciseName: 'Новый жим', reason: 'смена нагрузки', path: 'live_strategy' },
+      { exerciseId: null, exerciseName: 'Новое упражнение', reason: 'добивка', path: 'live_strategy' },
+    ])
+    expect(decision.summary).not.toContain('Добавим неизвестное')
+  })
+
   it('does not flag a clamp when the LLM proposal is already within policy bounds', () => {
     const decision = clampLiveStrategyDecision({
       source: 'llm',
