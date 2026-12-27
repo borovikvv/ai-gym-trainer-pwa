@@ -140,8 +140,14 @@ export function chooseBestExerciseForMuscle({ muscleKey, library, coachState, co
   }
   const hasDifferentRegion = (exercise: NormalizedLibraryExercise) =>
     exercise.subMuscleKeys.length === 0 || !exercise.subMuscleKeys.some((key) => rotatedSubMuscleKeys.has(key))
-  return nonPlateau.filter(hasFreshSubMuscle).filter(hasDifferentRegion)[0]
-    ?? nonPlateau.filter(hasFreshSubMuscle)[0]
+  // Issue #528: при доказанном перекосе low/low сначала выбираем регион рук
+  // среди безопасных кандидатов без плато и дубля под-ключа, затем упражнение.
+  const freshNonPlateau = nonPlateau.filter(hasFreshSubMuscle)
+  const preferredArmRegion = freshNonPlateau.filter((exercise) => armStalenessBonus(exercise, coachState, weeklyContext, coachMemory) > 0)
+  return preferredArmRegion.find(hasDifferentRegion)
+    ?? preferredArmRegion[0]
+    ?? freshNonPlateau.find(hasDifferentRegion)
+    ?? freshNonPlateau[0]
     ?? nonPlateau[0]
     ?? candidates.filter(hasFreshSubMuscle)[0]
     ?? candidates[0]
@@ -182,6 +188,38 @@ const LEG_STALE_MIN_DAYS = 14
 const LEG_STALE_MIN_GAP = 7
 const LEG_STALE_BASE_BONUS = 24
 const LEG_STALE_MAX_BONUS = 40
+
+// Issue #528: более мягкая эвристика для рук; 5 vs 3 дня уже дисбаланс.
+const ARM_STALE_MIN_DAYS = 5
+const ARM_STALE_MIN_GAP = 2
+const ARM_STALE_BASE_BONUS = 24
+const ARM_STALE_MAX_BONUS = 40
+
+function armStalenessBonus(
+  exercise: NormalizedLibraryExercise,
+  coachState: CoachState | null,
+  weeklyContext: WeeklyContext,
+  coachMemory: CoachMemoryForGenerator | null,
+): number {
+  if (exercise.muscleKey !== 'arms' || exercise.subMuscleKeys.length !== 1
+    || (coachState?.muscleGroups?.arms?.fatigue ?? 'low') !== 'low'
+    || weeklyContext.recentExerciseIds?.has(exercise.id)
+    || hasActivePainFlag(exercise.id, coachState, coachMemory)) return 0
+  const biceps = coachState?.subMuscleGroups?.biceps
+  const triceps = coachState?.subMuscleGroups?.triceps
+  if (biceps?.fatigue !== 'low' || triceps?.fatigue !== 'low') return 0
+  const bicepsDays = biceps.lastTrainedDaysAgo
+  const tricepsDays = triceps.lastTrainedDaysAgo
+  if (typeof bicepsDays !== 'number' || typeof tricepsDays !== 'number'
+    || !Number.isFinite(bicepsDays) || !Number.isFinite(tricepsDays)
+    || bicepsDays < 0 || tricepsDays < 0) return 0
+  const key = exercise.subMuscleKeys[0]
+  if (key !== 'biceps' && key !== 'triceps') return 0
+  const targetDays = key === 'biceps' ? bicepsDays : tricepsDays
+  const gap = targetDays - (key === 'biceps' ? tricepsDays : bicepsDays)
+  if (targetDays < ARM_STALE_MIN_DAYS || gap < ARM_STALE_MIN_GAP) return 0
+  return Math.min(ARM_STALE_MAX_BONUS, ARM_STALE_BASE_BONUS + gap - ARM_STALE_MIN_GAP)
+}
 
 export function exerciseScore(
   exercise: NormalizedLibraryExercise,
@@ -224,6 +262,7 @@ export function exerciseScore(
       score += Math.min(LEG_STALE_MAX_BONUS, LEG_STALE_BASE_BONUS + gap - LEG_STALE_MIN_GAP)
     }
   }
+  score += armStalenessBonus(exercise, coachState, weeklyContext, coachMemory)
   if (latestExerciseHistory(history, exercise.id)) score += 8
   if (coachState?.exercises?.[exercise.id]?.status === 'progress_possible') score += 8
   if (coachState?.exercises?.[exercise.id]?.status === 'pain') score -= 80

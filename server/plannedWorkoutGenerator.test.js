@@ -3253,3 +3253,52 @@ describe('Issue #526: давность фактической нагрузки �
     expect(plan.exercises.every((e) => e.easingReasons.includes('deload') && e.setsCount <= 2)).toBe(true)
   })
 })
+
+describe('Issue #528: положительная ротация под-мышц рук при low/low', () => {
+  const anchor = Date.now()
+  const day = (offset) => new Date(anchor + offset * 86_400_000).toISOString().slice(0, 10)
+  const curl = { ...exerciseLibrary.find((e) => e.id === 'hammer-curl'), targetMuscles: ['бицепс'] }
+  const skull = { ...curl, id: 'skull-crusher', name: 'Французский жим лёжа', targetMuscles: ['трицепс'] }
+  const overhead = { ...skull, id: 'overhead-triceps-extension', name: 'Разгибание рук из-за головы' }
+  const library = [...exerciseLibrary.filter((e) => e.muscleGroup !== 'Руки'), skull, overhead, curl]
+  const completed = (offset, e) => ({
+    completedAt: day(offset) + 'T12:00:00Z',
+    exercises: [{
+      exerciseId: e.id, exerciseName: e.name, muscleGroup: e.muscleGroup,
+      sets: [{ completed: true, reps: 10, weight: 10, rpe: 7 }],
+    }],
+  })
+  // Два разных трицепсовых id: свежий повтор skull штрафуется, но якорь
+  // overhead из двух недель продолжал выигрывать у более давнего бицепса.
+  const history = [completed(-3, skull), completed(-5, curl), completed(-7, overhead), completed(-17, overhead)]
+  const build = (phase, bicepsFatigue = 'low') => buildGeneratedPlannedWorkout({
+    scheduledDate: day(0), profile, exerciseLibrary: library, history,
+    coachState: {
+      recoveryStatus: 'ready', readinessScore: 80, weeklyLoadStatus: 'on_plan',
+      muscleGroups: { arms: { fatigue: 'low' } },
+      subMuscleGroups: {
+        biceps: { fatigue: bicepsFatigue, lastTrainedDaysAgo: 5 },
+        triceps: { fatigue: 'low', lastTrainedDaysAgo: 3 },
+      },
+      exercises: {},
+      mesocycle: {
+        phase, isDeload: phase === 'deload', cycleStartedOn: day(-28),
+        ...(phase === 'deload' ? { weekInCycle: 4, cycleLength: 4, loadingWeeks: 3 } : { weekInCycle: 3, cycleLength: 5, loadingWeeks: 4 }),
+        deloadWeeks: 1,
+      },
+    },
+    coachDecision: {
+      priorityMuscleGroups: ['arms'], avoidMuscleGroups: [], exercisePolicies: {},
+      loadPolicy: phase === 'deload' ? 'moderate_no_failure' : 'controlled_progression',
+    },
+  })
+  const armIds = (plan) => plan.exercises.filter((e) => [curl.id, skull.id, overhead.id].includes(e.exerciseId)).map((e) => e.exerciseId)
+
+  it.each(['deload', 'accumulation'])('при low/low выбирает бицепс вместо второго трицепса (%s)', async (phase) => {
+    expect(armIds(await build(phase))).toEqual([curl.id])
+  })
+
+  it('при medium бицепса сохраняет выбор свежего трицепса', async () => {
+    expect(armIds(await build('deload', 'medium'))).toEqual([overhead.id])
+  })
+})
