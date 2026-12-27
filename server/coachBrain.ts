@@ -3,6 +3,8 @@ import type { CoachState, ExerciseRef } from '../shared/types.js'
 import { getUserTrainingPolicy, type UserTrainingPolicy } from './userTrainingPolicies.js'
 import { requestLlmJsonDetailed } from './lib/llmClient.js'
 import { logLlmOutcome } from './activityLog.js'
+import type { LibrarySuggestion } from '../shared/librarySuggestions.js'
+import { isLibraryName, makeLibrarySuggestion } from './services/librarySuggestions.js'
 
 const ALLOWED_LIVE_ACTIONS = new Set([
   'hold_strategy',
@@ -27,6 +29,7 @@ interface SessionContext {
   availableMinutes?: number
   nextExercise?: ExerciseRef | null
   workoutExercises?: ExerciseRef[]
+  exerciseLibrary?: ExerciseRef[]
 }
 
 interface RequestLlmLiveStrategyArgs {
@@ -47,6 +50,7 @@ interface BuildLiveStrategyDecisionInput {
   completedSets?: SetInput[]
   coachState?: CoachState | Partial<CoachState>
   session?: SessionContext
+  exerciseLibrary?: ExerciseRef[]
   requestLlm?: ((args: RequestLlmLiveStrategyArgs) => Promise<LiveStrategyDecision | null>) | null
 }
 
@@ -54,6 +58,7 @@ interface LiveStrategyAction {
   type: string
   reason: string
   exerciseId?: string
+  exerciseName?: string
   programExerciseId?: string
 }
 
@@ -70,6 +75,7 @@ interface LiveStrategyDecision {
   actions: LiveStrategyAction[]
   constraints: LiveStrategyConstraints
   warnings: string[]
+  librarySuggestions?: LibrarySuggestion[]
   /** Issue #272: фиксируем факт клампа — правила молча правят LLM или нет. */
   clamped: boolean
 }
@@ -77,12 +83,13 @@ interface LiveStrategyDecision {
 interface ClampLiveStrategyInput {
   userId: string
   age?: number | null
+  exerciseLibrary?: ExerciseRef[]
 }
 
 interface RawLlmDecision {
   source?: string
   summary?: string
-  actions?: Array<{ type?: string; reason?: string; exerciseId?: string; programExerciseId?: string }>
+  actions?: Array<{ type?: string; reason?: string; exerciseId?: string; exerciseName?: string; programExerciseId?: string }>
   constraints?: { maxRpe?: number; allowFailure?: boolean; maxAdditionalExercises?: number }
   warnings?: unknown[]
 }
@@ -98,6 +105,7 @@ export async function buildLiveStrategyDecision({
   completedSets = [],
   coachState = {},
   session = {},
+  exerciseLibrary = [],
   requestLlm = null,
 }: BuildLiveStrategyDecisionInput): Promise<LiveStrategyDecision> {
   const rulesDecision = buildRulesLiveStrategy({ userId, age, exercise, completedSets, coachState })
@@ -109,13 +117,13 @@ export async function buildLiveStrategyDecision({
       exercise,
       completedSets,
       coachState,
-      session,
+      session: { ...session, exerciseLibrary: exerciseLibrary.map(({ id, name, muscleGroup }) => ({ id, name, muscleGroup })) },
       rulesDecision,
     })
     // A null decision means the transport already logged its fallback outcome
     // inside requestLlmLiveStrategy — do not log the same call twice.
     if (!llmDecision) return clampLiveStrategyDecision(rulesDecision, { userId, age })
-    const decision = clampLiveStrategyDecision(llmDecision, { userId, age })
+    const decision = clampLiveStrategyDecision(llmDecision, { userId, age, exerciseLibrary })
     logLlmOutcome('coachBrain', decision.clamped ? 'degraded' : 'ok', decision.clamped ? 'rejected_by_clamp' : null)
     return decision
   } catch {
@@ -155,13 +163,26 @@ export async function requestLlmLiveStrategy({
 
 export function clampLiveStrategyDecision(
   rawDecision: LiveStrategyDecision | RawLlmDecision,
-  { userId, age = null }: ClampLiveStrategyInput,
+  { userId, age = null, exerciseLibrary = [] }: ClampLiveStrategyInput,
 ): LiveStrategyDecision {
   const policy: UserTrainingPolicy | null = getUserTrainingPolicy({ userId, age })
   const rawActions = Array.isArray(rawDecision?.actions) ? rawDecision.actions : []
+  const librarySuggestions: LibrarySuggestion[] = []
+  let rejectedLibraryAction = false
+  const libraryIds = new Set(exerciseLibrary.map((exercise) => exercise.id))
   const actions: LiveStrategyAction[] = rawActions
-    .filter((action): action is { type: string; reason?: string; exerciseId?: string; programExerciseId?: string } =>
+    .filter((action): action is { type: string; reason?: string; exerciseId?: string; exerciseName?: string; programExerciseId?: string } =>
       typeof action?.type === 'string' && ALLOWED_LIVE_ACTIONS.has(action.type))
+    .filter((action) => {
+      if (action.type !== 'replace_next_exercise' && action.type !== 'add_accessory') return true
+      if (typeof action.exerciseId === 'string' && action.exerciseId && libraryIds.has(action.exerciseId)) return true
+      rejectedLibraryAction = true
+      const suggestion = makeLibrarySuggestion('live_strategy', action)
+      if (suggestion && (suggestion.exerciseId || !isLibraryName(suggestion.exerciseName, exerciseLibrary))) {
+        librarySuggestions.push(suggestion)
+      }
+      return false
+    })
     .slice(0, 3)
     .map((action) => ({
       type: action.type,
@@ -182,15 +203,19 @@ export function clampLiveStrategyDecision(
   const maxAdditionalClamped =
     Number.isFinite(rawConstraints.maxAdditionalExercises) && rawConstraints.maxAdditionalExercises !== constraints.maxAdditionalExercises
   const actionsClamped = rawActions.length !== actions.length
+  const libraryWarning = 'Предложение вне справочника отклонено; выполнимы только доступные упражнения.'
+  const warnings = Array.isArray(rawDecision?.warnings) ? rawDecision.warnings.slice(0, 3).map((item) => String(item).slice(0, 200)) : []
+  if (rejectedLibraryAction) warnings.push(libraryWarning)
   return {
     source: rawDecision?.source === 'llm' ? 'llm' : 'rules',
     decisionType: 'live_strategy',
-    summary: String(rawDecision?.summary ?? 'Держим текущую стратегию.').slice(0, 400),
+    summary: rejectedLibraryAction
+      ? [actions[0]?.reason, libraryWarning].filter(Boolean).join(' ').slice(0, 400)
+      : String(rawDecision?.summary ?? 'Держим текущую стратегию.').slice(0, 400),
     actions: actions.length ? actions : [{ type: 'hold_strategy', reason: 'Нет безопасных изменений.' }],
     constraints,
-    warnings: Array.isArray((rawDecision as RawLlmDecision)?.warnings)
-      ? ((rawDecision as RawLlmDecision).warnings as unknown[]).slice(0, 3).map((item) => String(item).slice(0, 200))
-      : [],
+    warnings,
+    ...(librarySuggestions.length ? { librarySuggestions } : {}),
     clamped: actionsClamped || maxRpeClamped || allowFailureClamped || maxAdditionalClamped,
   }
 }
@@ -223,9 +248,9 @@ Coach State: ${JSON.stringify(coachState)}
 Базовое решение правил: ${JSON.stringify(rulesDecision)}
 
 Задача: оцени не следующий отдельный подход, а стратегию остатка текущей тренировки. Верни строго JSON:
-{"summary":"коротко что делать","actions":[{"type":"hold_strategy|reduce_remaining_volume|replace_next_exercise|add_accessory|finish_workout_early","reason":"коротко","exerciseId":"optional","programExerciseId":"optional"}],"constraints":{"maxRpe":8,"allowFailure":false,"maxAdditionalExercises":0},"warnings":[]}.
+{"summary":"коротко что делать","actions":[{"type":"hold_strategy|reduce_remaining_volume|replace_next_exercise|add_accessory|finish_workout_early","reason":"коротко","exerciseId":"optional","exerciseName":"optional","programExerciseId":"optional"}],"constraints":{"maxRpe":8,"allowFailure":false,"maxAdditionalExercises":0},"warnings":[]}.
 
-Не предлагай отказные подходы подростку. Не повышай нагрузку при боли, низком восстановлении или RPE 9-10. Не добавляй больше одного упражнения.`
+Для replace_next_exercise и add_accessory используй только точный exerciseId из session.exerciseLibrary; не выдумывай идентификаторы. Не предлагай отказные подходы подростку. Не повышай нагрузку при боли, низком восстановлении или RPE 9-10. Не добавляй больше одного упражнения.`
 }
 
 function buildRulesLiveStrategy({

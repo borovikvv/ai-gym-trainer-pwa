@@ -201,7 +201,6 @@ export function useCoachRecommendations({
             remainingSets,
             nextExercise: activeWorkoutDayExercises[activeExerciseIndex + 1] ?? null,
             workoutExercises: activeWorkoutDayExercises,
-            exerciseLibrary,
           },
         },
       })
@@ -210,6 +209,9 @@ export function useCoachRecommendations({
       const suggestedExercise = action.exerciseId
         ? exerciseLibrary.find((exercise) => exercise.id === action.exerciseId)
         : undefined
+      // The server validated its own library; a stale client cache must not
+      // expose an action that the athlete cannot apply.
+      if ((action.type === 'replace_next_exercise' || action.type === 'add_accessory') && !suggestedExercise) return null
       return {
         weight: 0,
         reps: 0,

@@ -1,4 +1,5 @@
 import type { UserProfile, WorkoutDay  } from '../../shared/types'
+import type { LibrarySuggestionSummary } from '../../shared/librarySuggestions'
 import type { CoachMemory, CoachState, MesocycleState, PlannedWorkout } from '../data/programApi'
 import type { WorkoutHistoryEntry } from '../domain/workoutHistory'
 import { syncLabel, unconfirmed } from '../domain/workoutSync'
@@ -228,6 +229,22 @@ export function CoachHome({
     return () => { cancelled = true }
   }, [activeUserId, userHistory.length])
 
+  const [librarySuggestions, setLibrarySuggestions] = useState<{ userId: string; items: LibrarySuggestionSummary[] } | null>(null)
+  useEffect(() => {
+    if (!activeUserId || !isProgramApiConfigured) return
+    const apiBase = import.meta.env.VITE_API_BASE_URL as string | undefined
+    if (!apiBase) return
+    let cancelled = false
+    apiFetch(`${apiBase}/api/coach/library-suggestions/${encodeURIComponent(activeUserId)}`)
+      .then((r) => r.ok ? r.json() : null)
+      .then((data) => {
+        if (!cancelled) setLibrarySuggestions({ userId: activeUserId, items: Array.isArray(data?.suggestions) ? data.suggestions : [] })
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [activeUserId, userHistory.length])
+  const suggestions = librarySuggestions?.userId === activeUserId ? librarySuggestions.items : []
+
   // Issue #85: детали недельного разбора (bottom-sheet)
   const [reviewDetail, setReviewDetail] = useState<{
     kicker: string
@@ -387,6 +404,22 @@ export function CoachHome({
 
       {/* Фаза 2: многонедельные цели — тренер ведёт к ним через макроцикл */}
       <GoalsCard userId={activeUserId} exerciseOptions={goalExerciseOptions(exerciseLibrary, allUserWorkoutDays)} />
+
+      {suggestions.length > 0 && (
+        <SectionList title="Предложения для справочника">
+          <div className="review-card" data-testid="library-suggestions">
+            {suggestions.map((suggestion) => (
+              <div className="review-card__row" key={suggestion.key} data-testid="library-suggestion" data-count={suggestion.count}>
+                <div className="review-card__body">
+                  <div className="review-card__title">{suggestion.exerciseName || suggestion.exerciseId}</div>
+                  <div className="review-card__meta">Предложений: {suggestion.count} · не в справочнике, не применено</div>
+                  {suggestion.reason && <div className="review-card__meta">{suggestion.reason}</div>}
+                </div>
+              </div>
+            ))}
+          </div>
+        </SectionList>
+      )}
 
       {/* Issue #85 (rev. 2026-07-20): weekly review = mini-summary of the week.
           Focus week is the lead row (🎯, not a button — nothing to expand);

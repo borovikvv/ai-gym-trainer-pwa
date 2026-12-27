@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('./db.js', () => ({
   pool: { query: vi.fn().mockResolvedValue({ rows: [] }), connect: vi.fn() },
 }))
-vi.mock('../coachBrain.js', () => ({
+vi.mock('./coachBrain.js', () => ({
   buildLiveStrategyDecision: vi.fn(),
   requestLlmLiveStrategy: vi.fn(),
 }))
@@ -65,6 +65,7 @@ vi.mock('../../src/domain/estimatedOneRepMax.js', () => ({
 
 const { coachRoutes } = await import('./routes/coachRoutes.js')
 const { pool } = await import('./db.js')
+const { buildLiveStrategyDecision } = await import('./coachBrain.js')
 const { reviewProgram } = await import('./coachProgramReview.js')
 const { applyAdjustVolumeChanges, applyAddDeloadChanges, applySwapExerciseChanges, refreshAppliedActionStatuses, revertProgramChangeAction } = await import('./coachProgramActions.js')
 const { buildPersonalModelNote, loadAthleteSignalsNote } = await import('./coachProgramReviewContext.js')
@@ -107,6 +108,7 @@ describe('Issue #97: requireAllowedUserId middleware', () => {
     { method: 'get', path: '/coach/state/:userId' },
     { method: 'get', path: '/coach/memory/:userId' },
     { method: 'post', path: '/coach/live-strategy' },
+    { method: 'get', path: '/coach/library-suggestions/:userId' },
     { method: 'post', path: '/coach/workout-today' },
     { method: 'get', path: '/coach/progress-analysis/:userId' },
     { method: 'get', path: '/coach/program-review/:userId' },
@@ -507,5 +509,36 @@ describe('Issue #420: применение и отмена изменения п
         makeRes(),
       ),
     ).rejects.toMatchObject({ statusCode: 403 })
+  })
+})
+
+describe('library suggestions routes (#530)', () => {
+  it('passes the server library to the live clamp and persists rejected proposals', async () => {
+    const library = [{ id: 'real', name: 'Тяга' }]
+    loadExerciseLibrary.mockResolvedValueOnce(library)
+    loadUserProfile.mockResolvedValueOnce({ age: 30 })
+    const suggestion = { exerciseId: 'fake', exerciseName: 'Новый жим', reason: 'замена', path: 'live_strategy' }
+    buildLiveStrategyDecision.mockResolvedValueOnce({
+      source: 'llm', decisionType: 'live_strategy', actions: [{ type: 'hold_strategy', reason: 'отклонено' }],
+      summary: 'отклонено', warnings: [], clamped: true, librarySuggestions: [suggestion],
+    })
+    pool.query.mockClear()
+    const res = { json: vi.fn() }
+    await findRoute('post', '/coach/live-strategy').middlewares.at(-1)({
+      body: { userId: 'oleg', exercise: { id: 'real' }, context: { coachState: {}, session: { exerciseLibrary: [{ id: 'fake' }] } } },
+    }, res)
+    expect(buildLiveStrategyDecision).toHaveBeenCalledWith(expect.objectContaining({ exerciseLibrary: library }))
+    expect(pool.query).toHaveBeenCalledWith(expect.stringContaining('insert into public.recommendations'),
+      ['oleg', null, 'exercise_library_suggestion', 'id:fake', JSON.stringify(suggestion)])
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ ok: true, decision: expect.objectContaining({ actions: [{ type: 'hold_strategy', reason: 'отклонено' }] }) }))
+  })
+
+  it('returns only the requested athlete aggregates', async () => {
+    loadExerciseLibrary.mockResolvedValueOnce([])
+    pool.query.mockResolvedValueOnce({ rows: [] })
+    const res = { json: vi.fn() }
+    await findRoute('get', '/coach/library-suggestions/:userId').middlewares.at(-1)({ params: { userId: 'oleg' } }, res)
+    expect(pool.query).toHaveBeenCalledWith(expect.stringContaining('user_id = $1'), ['oleg', 'exercise_library_suggestion'])
+    expect(res.json).toHaveBeenCalledWith({ ok: true, suggestions: [] })
   })
 })

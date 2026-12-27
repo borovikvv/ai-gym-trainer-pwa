@@ -236,3 +236,23 @@ describe('CoachHome — применённые изменения недельн
     expect(screen.queryByRole('button', { name: 'Отменить изменение плана' })).not.toBeInTheDocument()
   })
 })
+
+describe('CoachHome — suggestions for the library (#530)', () => {
+  it('shows aggregated unapplied proposals only for the active athlete', async () => {
+    vi.mocked(apiFetch).mockImplementation((url) => {
+      if (String(url).endsWith('/library-suggestions/vyacheslav')) return jsonResponse({
+        suggestions: [{ key: 'id:missing', exerciseId: 'missing', exerciseName: 'Жим ногами', count: 3, reason: 'восстановление' }],
+      })
+      if (String(url).endsWith('/library-suggestions/oleg')) return jsonResponse({ suggestions: [] })
+      return jsonResponse(null, false)
+    })
+    const { rerender } = render(<CoachHome {...props} />)
+    const row = await screen.findByTestId('library-suggestion')
+    expect(row).toHaveAttribute('data-count', '3')
+    expect(row).toHaveTextContent('Жим ногами')
+    expect(row).toHaveTextContent('восстановление')
+    rerender(<CoachHome {...props} activeUserId="oleg" />)
+    expect(screen.queryByTestId('library-suggestions')).not.toBeInTheDocument()
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining('/library-suggestions/oleg')))
+  })
+})

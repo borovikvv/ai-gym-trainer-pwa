@@ -192,8 +192,27 @@ describe('post-workout coach planner', () => {
       setsCount: 4,
     })
     expect(safe.changes.find((change) => change.programExerciseId === 'pe-rdl')).not.toHaveProperty('exerciseId')
+    expect(safe.librarySuggestions).toEqual([
+      { exerciseId: 'unknown-exercise', exerciseName: null, reason: 'invalid library item', path: 'post_workout_plan' },
+    ])
+    expect(safe.clamped).toBe(true)
     expect(safe.warnings.join(' ')).toContain('не найдено в библиотеке')
     expect(safe.warnings.join(' ')).toContain('отклонено')
+  })
+
+  it('records a name-only missing replacement without copying an unapplied focus (#530)', () => {
+    const safe = clampCoachPlanToNextWorkout({
+      plan: { source: 'llm', summary: 'Меняем упражнение', changes: [
+        { programExerciseId: 'pe-rdl', exerciseName: 'Новый тренажёр', coachFocus: 'Меняем упражнение' },
+      ] },
+      nextWorkoutDay: workoutDays[1], exerciseLibrary,
+    })
+    expect(safe.librarySuggestions).toEqual([
+      { exerciseId: null, exerciseName: 'Новый тренажёр', reason: 'Меняем упражнение', path: 'post_workout_plan' },
+    ])
+    expect(safe.changes[0]).not.toHaveProperty('exerciseId')
+    expect(safe.changes[0].coachFocus).not.toContain('Меняем упражнение')
+    expect(safe.summary).toContain('отклонена')
   })
 
   // Issue #114: рассинхрон в плане — todayGoal должен выводиться из
