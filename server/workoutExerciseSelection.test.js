@@ -342,3 +342,90 @@ describe('Issue #526: давность фактической нагрузки �
     expect(score(multi, withAges(100)) - score(multi, empty)).toBe(40)
   })
 })
+
+describe('Issue #528: приоритет давней под-мышцы рук', () => {
+  const bicep = libraryExercise({ id: 'hammer-curl', muscleKey: 'arms', muscleGroup: 'Руки', subMuscleKeys: ['biceps'] })
+  const tricep = libraryExercise({ id: 'overhead-triceps-extension', muscleKey: 'arms', muscleGroup: 'Руки', subMuscleKeys: ['triceps'] })
+  const altBicep = { ...bicep, id: 'dumbbell-curl' }
+  const anchor = Date.now()
+  const day = (offset) => new Date(anchor + offset * 86_400_000).toISOString().slice(0, 10)
+  const history = [workout(day(-5) + 'T12:00:00Z', [bicep.id]), workout(day(-7) + 'T12:00:00Z', [tricep.id]), workout(day(-17) + 'T12:00:00Z', [tricep.id])]
+  const context = {
+    ...emptyWeeklyContext(),
+    cycleStartedOn: day(-28),
+    blockUsageWeeks: buildBlockUsageWeeks(history, day(-28)),
+    previousExerciseIds: new Set([bicep.id, tricep.id]),
+  }
+  const state = (biceps = { fatigue: 'low', lastTrainedDaysAgo: 5 }, triceps = { fatigue: 'low', lastTrainedDaysAgo: 3 }) => ({
+    muscleGroups: { arms: { fatigue: 'low' } },
+    subMuscleGroups: { biceps, triceps },
+    exercises: {},
+  })
+  const ready = state()
+  const noAges = state({ fatigue: 'low' }, { fatigue: 'low' })
+  const choose = (overrides = {}) => chooseBestExerciseForMuscle({
+    muscleKey: 'arms', library: [tricep, bicep], coachState: ready, history,
+    coachMemory: null, coachDecision: null, usedExerciseIds: new Set(),
+    lowReadiness: true, preferences: emptyPreferences(), weeklyContext: context, ...overrides,
+  })?.id
+  const score = (exercise, coachState = ready, weeklyContext = context, memory = null) =>
+    exerciseScore(exercise, coachState, history, true, emptyPreferences(), weeklyContext, memory)
+
+  it('при 5/3 отдаёт слот бицепсу даже при более высоком score якоря трицепса', () => {
+    expect(context.blockUsageWeeks.get(tricep.id).size).toBe(2)
+    expect(score(bicep)).toBeLessThan(score(tricep))
+    expect(choose()).toBe(bicep.id)
+  })
+  it('даёт положительный ограниченный бонус симметрично: не только бицепсу', () => {
+    expect(score(bicep) - score(bicep, noAges)).toBe(24)
+    expect(score(tricep)).toBe(score(tricep, noAges))
+    const reverse = state({ fatigue: 'low', lastTrainedDaysAgo: 3 }, { fatigue: 'low', lastTrainedDaysAgo: 5 })
+    expect(score(tricep, reverse) - score(tricep, noAges)).toBe(24)
+    expect(score(bicep, reverse)).toBe(score(bicep, noAges))
+    expect(choose({ coachState: reverse })).toBe(tricep.id)
+    expect(score(bicep, state({ fatigue: 'low', lastTrainedDaysAgo: 100 })) - score(bicep, noAges)).toBe(40)
+  })
+  it.each([4, 3, 0, null, undefined, NaN, Infinity, -1])('не меняет выбор при недостаточной или невалидной давности (%s)', (lastTrainedDaysAgo) => {
+    expect(choose({ coachState: state({ fatigue: 'low', lastTrainedDaysAgo }) })).toBe(tricep.id)
+  })
+  it('при разрыве в один день либо неизвестной другой под-мышце сохраняет выбор', () => {
+    expect(choose({ coachState: state(undefined, { fatigue: 'low', lastTrainedDaysAgo: 4 }) })).toBe(tricep.id)
+    expect(choose({ coachState: state(undefined, null) })).toBe(tricep.id)
+    expect(choose({ coachState: { muscleGroups: ready.muscleGroups, exercises: {} } })).toBe(tricep.id)
+  })
+  it.each(['medium', 'high', 'unknown'])('не даёт бонус, если любая сторона не low (%s)', (fatigue) => {
+    expect(choose({ coachState: state({ fatigue, lastTrainedDaysAgo: 5 }) })).toBe(tricep.id)
+    const otherFatigued = state(undefined, { fatigue, lastTrainedDaysAgo: 3 })
+    expect(score(bicep, otherFatigued)).toBe(score(bicep, noAges))
+  })
+  it('не даёт бонус при общей усталости рук', () => {
+    const medium = { ...ready, muscleGroups: { arms: { fatigue: 'medium' } } }
+    expect(choose({ coachState: medium })).toBe(tricep.id)
+  })
+  it('сначала соблюдает ограничения, не повторяет недавний id, сохраняет fallback', () => {
+    expect(choose({ preferences: { ...emptyPreferences(), bannedExerciseNames: [bicep.id] } })).toBe(tricep.id)
+    expect(choose({ coachDecision: { exercisePolicies: { [bicep.id]: 'avoid_today' } } })).toBe(tricep.id)
+    expect(choose({ exerciseFlags: [{ exerciseId: bicep.id, recommendation: 'swap_exercise' }] })).toBe(tricep.id)
+    expect(choose({ weeklyContext: { ...context, recentExerciseIds: new Set([bicep.id]) } })).toBe(tricep.id)
+    expect(choose({ coachState: { ...ready, exercises: { [bicep.id]: { status: 'pain' } } } })).toBe(tricep.id)
+    expect(choose({ coachMemory: { exerciseProfiles: { [bicep.id]: { pain: true } } } })).toBe(tricep.id)
+    expect(choose({ library: [tricep] })).toBe(tricep.id)
+    expect(choose({ usedSubMuscleKeys: new Set(['biceps']) })).toBe(tricep.id)
+    expect(choose({ usedExerciseIds: new Set([bicep.id]) })).toBe(tricep.id)
+    expect(choose({ coachDecision: { avoidMuscleGroups: ['arms'] } })).toBeUndefined()
+  })
+  it('выбирает лучшее допустимое упражнение внутри давнего региона', () => {
+    expect(choose({ library: [tricep, bicep, altBicep] })).toBe(altBicep.id)
+    expect(choose({ library: [tricep, bicep, altBicep], usedExerciseIds: new Set([altBicep.id]) })).toBe(bicep.id)
+    // На границе фазы приоритет накопленного простоя сохраняется для arms.
+    expect(choose({ weeklyContext: { ...context, phaseStartedOn: day(0) } })).toBe(bicep.id)
+  })
+  it('не награждает смешанные/неразмеченные упражнения и другие группы', () => {
+    for (const exercise of [
+      { ...bicep, subMuscleKeys: ['biceps', 'triceps'] },
+      { ...bicep, subMuscleKeys: [] },
+      { ...bicep, subMuscleKeys: ['horizontal_pull'], muscleKey: 'back' },
+      { ...bicep, subMuscleKeys: ['quads'], muscleKey: 'legs' },
+    ]) expect(score(exercise)).toBe(score(exercise, noAges))
+  })
+})
