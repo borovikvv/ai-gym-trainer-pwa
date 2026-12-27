@@ -2,6 +2,8 @@
 // Removed `// @ts-nocheck` pragma — the file now compiles under tsc.
 import type { CoachState, MesocycleState, VolumeLandmark, WorkoutHistoryEntry } from '../shared/types.js'
 import { canonicalExerciseId } from '../shared/exerciseIdentity.js'
+import type { LibrarySuggestion } from '../shared/librarySuggestions.js'
+import { isLibraryName, makeLibrarySuggestion } from './services/librarySuggestions.js'
 import { isTimedExerciseName, labelForLower, normalizeExerciseMuscleGroup, normalizeMuscleGroup } from '../shared/muscleGroups.js'
 import { formatWeight, roundWeight } from '../shared/format.js'
 // Issue #192: прогрессия по повторам, когда веса нет — правило одно на тренера,
@@ -130,6 +132,7 @@ export interface SafeCoachPlan {
   nextWorkoutDayId: string | null
   changes: CoachPlanChange[]
   warnings: string[]
+  librarySuggestions?: LibrarySuggestion[]
   /** Issue #272: фиксируем факт клампа — правила молча правят LLM или нет. */
   clamped: boolean
 }
@@ -380,17 +383,25 @@ export function clampCoachPlanToNextWorkout({
   const allowedById = new Map((nextWorkoutDay?.exercises ?? []).map((exercise) => [exercise.programExerciseId, exercise]))
   const library = normalizeExerciseLibrary(exerciseLibrary)
   const changes: CoachPlanChange[] = []
+  const librarySuggestions: LibrarySuggestion[] = []
   let clamped = false
 
   for (const rawChange of Array.isArray(plan?.changes) ? plan.changes : []) {
     const base = allowedById.get(rawChange?.programExerciseId)
+    const replacement = rawChange?.exerciseId ? library.find((exercise) => exercise.id === rawChange.exerciseId) : null
+    const unknownReplacement = !replacement && (
+      !!rawChange?.exerciseId ||
+      (!!rawChange?.exerciseName && !isLibraryName(rawChange.exerciseName, base ? [...library, base] : library))
+    )
+    if (unknownReplacement) {
+      const suggestion = makeLibrarySuggestion('post_workout_plan', { ...rawChange, reason: rawChange?.coachFocus })
+      if (suggestion) librarySuggestions.push(suggestion)
+      warnings.push(`Замена ${suggestion?.exerciseName ?? suggestion?.exerciseId ?? ''} не найдено в библиотеке — оставлено текущее упражнение.`)
+      clamped = true
+    }
     if (!base) {
       warnings.push(`Изменение ${rawChange?.programExerciseId ?? 'без id'} отклонено: упражнение не из следующей тренировки.`)
       continue
-    }
-    const replacement = rawChange.exerciseId ? library.find((exercise) => exercise.id === rawChange.exerciseId) : null
-    if (rawChange.exerciseId && !replacement) {
-      warnings.push(`Замена ${rawChange.exerciseId} не найдено в библиотеке — оставлено текущее упражнение.`)
     }
     // Issue #114: clamped-значения выводим заранее, чтобы вывести из них же
     // todayGoal. Раньше строка цели бралась как есть из ответа LLM — отдельной
@@ -435,7 +446,7 @@ export function clampCoachPlanToNextWorkout({
       repMax: clampedRepMax,
       restSeconds: clampedRestSeconds,
       todayGoal: formatTodayGoal(clampedTargetWeight, clampedSetsCount, clampedRepMin).slice(0, 140),
-      coachFocus: String(rawChange?.coachFocus || `${base.name}: держим технику и не работаем в отказ.`).slice(0, 500),
+      coachFocus: String((!unknownReplacement && rawChange?.coachFocus) || `${base.name}: держим технику и не работаем в отказ.`).slice(0, 500),
     }
     if (replacement) {
       change.exerciseId = replacement.id
@@ -453,10 +464,13 @@ export function clampCoachPlanToNextWorkout({
 
   return {
     source: plan?.source === 'llm' ? 'llm' : 'rules',
-    summary: String(plan?.summary || `Следующая тренировка — ${nextWorkoutDay?.name ?? 'не определена'}.`).slice(0, 800),
+    summary: librarySuggestions.length
+      ? 'Замена вне справочника отклонена. Остальные допустимые изменения сохранены.'
+      : String(plan?.summary || `Следующая тренировка — ${nextWorkoutDay?.name ?? 'не определена'}.`).slice(0, 800),
     nextWorkoutDayId: nextWorkoutDay?.id ?? plan?.nextWorkoutDayId ?? null,
     changes,
     warnings,
+    ...(librarySuggestions.length ? { librarySuggestions } : {}),
     clamped,
   }
 }
@@ -485,7 +499,7 @@ export function buildCoachPrompt({
   const analysisText = analysisResult
     ? `\n\nАнализ прогресса:\n${analysisResult.summary ?? ''}\n\nФлаги по упражнениям:\n${JSON.stringify(analysisResult.exerciseFlags ?? [])}\n\nГлобальные флаги:\n${JSON.stringify(analysisResult.globalFlags ?? {})}\n\nУчитывай эти флаги: при плато (recommendation=swap_exercise) — замени упражнение; при trending_up (increase_weight) — повысь вес на 1 шаг; при trending_down (decrease_weight) — снизь вес; при overtraining=true — снизь объём; при recommendedDeload=true — сделай разгрузочную тренировку.`
     : ''
-  return `${COACH_PERSONA}\n\nПроанализируй завершённую тренировку и скорректируй ТОЛЬКО следующую календарную тренировку.\n\nАнкета: ${JSON.stringify(profile)}\n\nCoach State пользователя: ${JSON.stringify(coachState ?? null)}\n\nЗавершённая тренировка: ${JSON.stringify(completedWorkout)}\n\nПоследняя история: ${JSON.stringify((history ?? []).slice(0, 6))}\n\nСледующая тренировка, которую можно менять: ${JSON.stringify(nextWorkoutDay)}\n\nДоступная библиотека упражнений для замен: ${JSON.stringify((exerciseLibrary ?? []).map((exercise) => ({ id: exercise.id, name: exercise.name, muscleGroup: exercise.muscleGroup, setsCount: exercise.setsCount, repMin: exercise.repMin, repMax: exercise.repMax, targetWeight: exercise.targetWeight, weightStep: exercise.weightStep, restSeconds: exercise.restSeconds })))}${analysisText}\n\nВерни строго JSON без markdown в формате: {"summary":"...","changes":[{"programExerciseId":"...","exerciseId":"optional-library-exercise-id","targetWeight":50,"setsCount":3,"repMin":8,"repMax":10,"restSeconds":120,"todayGoal":"...","coachFocus":"..."}],"warnings":["..."]}. Учитывай восстановление, усталость мышечных групп, фактическую частоту тренировок, подходы на пределе, боль и цель пользователя. Если мышцы следующей тренировки не восстановились, можешь заменить упражнение на упражнение из библиотеки для другой, более свежей группы мышц, указав exerciseId. Не повышай вес при боли или низком восстановлении. Не меняй programExerciseId вне следующей тренировки.`
+  return `${COACH_PERSONA}\n\nПроанализируй завершённую тренировку и скорректируй ТОЛЬКО следующую календарную тренировку.\n\nАнкета: ${JSON.stringify(profile)}\n\nCoach State пользователя: ${JSON.stringify(coachState ?? null)}\n\nЗавершённая тренировка: ${JSON.stringify(completedWorkout)}\n\nПоследняя история: ${JSON.stringify((history ?? []).slice(0, 6))}\n\nСледующая тренировка, которую можно менять: ${JSON.stringify(nextWorkoutDay)}\n\nДоступная библиотека упражнений для замен: ${JSON.stringify((exerciseLibrary ?? []).map((exercise) => ({ id: exercise.id, name: exercise.name, muscleGroup: exercise.muscleGroup, setsCount: exercise.setsCount, repMin: exercise.repMin, repMax: exercise.repMax, targetWeight: exercise.targetWeight, weightStep: exercise.weightStep, restSeconds: exercise.restSeconds })))}${analysisText}\n\nВерни строго JSON без markdown в формате: {"summary":"...","changes":[{"programExerciseId":"...","exerciseId":"optional-library-exercise-id","exerciseName":"optional","targetWeight":50,"setsCount":3,"repMin":8,"repMax":10,"restSeconds":120,"todayGoal":"...","coachFocus":"..."}],"warnings":["..."]}. Учитывай восстановление, усталость мышечных групп, фактическую частоту тренировок, подходы на пределе, боль и цель пользователя. Если мышцы следующей тренировки не восстановились, можешь заменить упражнение на упражнение из библиотеки для другой, более свежей группы мышц, указав точный exerciseId из списка; не выдумывай идентификаторы. Не повышай вес при боли или низком восстановлении. Не меняй programExerciseId вне следующей тренировки.`
 }
 
 // ---------------------------------------------------------------------------

@@ -259,6 +259,8 @@ describe('coach planning service', () => {
             source: 'llm',
             changes: [{
               programExerciseId: 'pe-nonexistent',
+              exerciseId: 'missing-row',
+              exerciseName: 'Новая тяга',
               targetWeight: 45,
               setsCount: 3,
               repMin: 8,
@@ -290,6 +292,11 @@ describe('coach planning service', () => {
     })
 
     expect(result.source).toBe('rules')
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('insert into public.recommendations'),
+      ['vyacheslav', 'session-rejected', 'exercise_library_suggestion', 'id:missing-row',
+        JSON.stringify({ exerciseId: 'missing-row', exerciseName: 'Новая тяга', reason: 'LLM', path: 'post_workout_plan' })],
+    )
     expect(llmOutcomes(logSpy)).toContainEqual(
       expect.objectContaining({ caller: 'coachPlanningService', outcome: 'fallback', reason: 'rejected_by_clamp' }),
     )

@@ -200,6 +200,21 @@ describe('post-workout coach planner', () => {
     expect(safe.warnings.join(' ')).toContain('отклонено')
   })
 
+  it('records a name-only missing replacement without copying an unapplied focus (#530)', () => {
+    const safe = clampCoachPlanToNextWorkout({
+      plan: { source: 'llm', summary: 'Меняем упражнение', changes: [
+        { programExerciseId: 'pe-rdl', exerciseName: 'Новый тренажёр', coachFocus: 'Меняем упражнение' },
+      ] },
+      nextWorkoutDay: workoutDays[1], exerciseLibrary,
+    })
+    expect(safe.librarySuggestions).toEqual([
+      { exerciseId: null, exerciseName: 'Новый тренажёр', reason: 'Меняем упражнение', path: 'post_workout_plan' },
+    ])
+    expect(safe.changes[0]).not.toHaveProperty('exerciseId')
+    expect(safe.changes[0].coachFocus).not.toContain('Меняем упражнение')
+    expect(safe.summary).toContain('отклонена')
+  })
+
   // Issue #114: рассинхрон в плане — todayGoal должен выводиться из
   // склампленного targetWeight, а не из сырой строки LLM. До фикса LLM мог
   // прислать targetWeight 100 + todayGoal «100×8»: после клампа вес падал к

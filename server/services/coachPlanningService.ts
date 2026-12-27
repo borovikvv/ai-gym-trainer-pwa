@@ -13,6 +13,7 @@ import { buildAllExerciseE1RMHistories, e1rmOptionsForProfile } from '../../src/
 import type { ProgressAnalysis } from '../coachProgressAnalysis.js'
 import { requestLlmJsonDetailed } from '../lib/llmClient.js'
 import { logLlmOutcome } from '../activityLog.js'
+import { recordExerciseLibrarySuggestions } from './librarySuggestions.js'
 import { loadLongTermMemoryBlock } from '../coachLongTermMemory.js'
 
 interface CompletedEntry {
@@ -146,6 +147,7 @@ export async function planAndApplyNextWorkout(client: DbClient, completedEntry: 
   // NOT replace LLM decisions wholesale.
   if (llmPlan) {
     const safePlan = clampCoachPlanToNextWorkout({ plan: llmPlan, nextWorkoutDay, exerciseLibrary: exerciseLibrary as unknown as NonNullable<Parameters<typeof clampCoachPlanToNextWorkout>[0]>["exerciseLibrary"] })
+    await recordExerciseLibrarySuggestions(client, completedEntry.userId, safePlan.librarySuggestions ?? [], completedEntry.id)
     // If LLM produced at least one valid change after clamping, use it.
     // Only fall back to rules if ALL changes were rejected by the clamp.
     if (safePlan.changes.length > 0) {

@@ -2,6 +2,8 @@ import { Router } from 'express'
 import { llmAuditScope, setRef } from '../lib/llmAuditScope.js'
 import { pool } from '../db.js'
 import { buildLiveStrategyDecision, requestLlmLiveStrategy } from '../coachBrain.js'
+import type { ExerciseRef } from '../../shared/types.js'
+import { loadExerciseLibrarySuggestions, recordExerciseLibrarySuggestions } from '../services/librarySuggestions.js'
 import { buildNextSetDecision } from '../coachSetAdvisor.js'
 import { buildWorkoutTodayPlan } from '../coachToday.js'
 import { recommendNextSet } from '../coachEngine.js'
@@ -178,9 +180,13 @@ coachRoutes.post('/coach/live-strategy', requireAllowedUserId, llmRateLimiter, a
   const context = body.context ?? {}
   // Issue #171: возраст — вход политики; без него подросток получал бы
   // взрослые границы RPE в клампе стратегии.
-  const [coachState, strategyProfile] = await Promise.all([
+  const [coachState, strategyProfile, exerciseLibrary] = await Promise.all([
     context.coachState ?? (body.userId ? loadCoachStateForUser(pool, body.userId) : null),
     body.userId ? loadUserProfile(pool, String(body.userId)) : null,
+    loadExerciseLibrary(pool).catch((error: unknown) => {
+      console.warn('live strategy library unavailable:', error)
+      return null
+    }),
   ])
   const decision = await buildLiveStrategyDecision({
     userId: body.userId,
@@ -189,8 +195,11 @@ coachRoutes.post('/coach/live-strategy', requireAllowedUserId, llmRateLimiter, a
     completedSets: body.completedSets,
     coachState,
     session: context.session ?? {},
-    requestLlm: requestLlmLiveStrategy,
+    exerciseLibrary: (exerciseLibrary ?? []) as ExerciseRef[],
+    // If the DB library is unavailable, use rules rather than inventing missing items.
+    requestLlm: exerciseLibrary ? requestLlmLiveStrategy : null,
   })
+  await recordExerciseLibrarySuggestions(pool, body.userId, decision.librarySuggestions ?? [])
   const logEntry = buildCoachDecisionLogEntry({
     userId: body.userId,
     sessionId: body.sessionId ?? null,
@@ -201,6 +210,12 @@ coachRoutes.post('/coach/live-strategy', requireAllowedUserId, llmRateLimiter, a
   })
   await storeCoachDecisionLog(pool, logEntry)
   res.json({ ok: true, decision, coachState })
+})
+
+coachRoutes.get('/coach/library-suggestions/:userId', requireAllowedUserId, async (req, res) => {
+  const library = await loadExerciseLibrary(pool) as ExerciseRef[]
+  const suggestions = await loadExerciseLibrarySuggestions(pool, String(req.params.userId), library)
+  res.json({ ok: true, suggestions })
 })
 
 coachRoutes.post('/coach/workout-today', requireAllowedUserId, async (req, res) => {

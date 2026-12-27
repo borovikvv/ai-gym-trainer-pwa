@@ -91,17 +91,22 @@ describe('coach brain', () => {
       exercise: { id: 'bench', name: 'Жим лёжа', muscleGroup: 'Грудь' },
       completedSets: [{ weight: 40, reps: 8, rpe: 9, completed: true }],
       coachState: { readinessScore: 70, recoveryStatus: 'ready' },
-      session: {},
-      requestLlm: async () => ({
-        source: 'llm',
-        summary: 'Добавить отказную добивку.',
-        actions: [{ type: 'add_accessory', exerciseId: 'push-up', reason: 'Легко.' }],
-        constraints: { maxRpe: 10, allowFailure: true, maxAdditionalExercises: 2 },
-        warnings: [],
-      }),
+      session: { exerciseLibrary: [{ id: 'forged' }] },
+      exerciseLibrary: [{ id: 'push-up', name: 'Отжимания' }],
+      requestLlm: async ({ session }) => {
+        expect(session.exerciseLibrary).toEqual([{ id: 'push-up', name: 'Отжимания' }])
+        return {
+          source: 'llm',
+          summary: 'Добавить отказную добивку.',
+          actions: [{ type: 'add_accessory', exerciseId: 'push-up', reason: 'Легко.' }],
+          constraints: { maxRpe: 10, allowFailure: true, maxAdditionalExercises: 2 },
+          warnings: [],
+        }
+      },
     })
 
     expect(decision.source).toBe('llm')
+    expect(decision.actions[0]).toMatchObject({ type: 'add_accessory', exerciseId: 'push-up' })
     expect(decision.constraints.allowFailure).toBe(false)
     expect(decision.constraints.maxRpe).toBe(8)
     expect(decision.constraints.maxAdditionalExercises).toBe(1)
